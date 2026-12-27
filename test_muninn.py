@@ -382,8 +382,8 @@ class Shortcut(Running):
     def play(self, shared, note, key, links=None):
         """note None: the question is closed without an answer. links: what Shortcuts finds in it. Returns what the notification says, if there is one."""
         known, skip = {}, False
-        flow = plistlib.loads(plistlib.dumps(make.workflow()))
-        for asks, told in zip(flow["WFWorkflowImportQuestions"], [self.base + "/", key], strict=True):
+        flow = plistlib.loads(plistlib.dumps(make.workflow(self.base + "/")))
+        for asks, told in zip(flow["WFWorkflowImportQuestions"], [key], strict=True):
             flow["WFWorkflowActions"][asks["ActionIndex"]]["WFWorkflowActionParameters"][asks["ParameterKey"]] = told
 
         def look(var):
@@ -410,10 +410,12 @@ class Shortcut(Running):
                 continue
             elif kind == "gettext":
                 out = given["WFTextActionText"]
+            elif kind == "detect.text":
+                out = read(given["WFInput"])
             elif kind == "detect.link":
                 out = "\n".join(links if links is not None else [w for w in read(given["WFInput"]).split() if w.startswith("http")])
             elif kind == "downloadurl":
-                self.assertEqual(read(given["WFURL"]), self.base + "/api/links")
+                self.assertEqual(given["WFURL"], self.base + "/api/links")
                 key = table(given["WFHTTPHeaders"])["Authorization"].removeprefix("Bearer ")
                 out = self.call("/api/links", table(given["WFJSONValues"]), token=key)[1]
             elif kind == "getvalueforkey":
@@ -452,10 +454,11 @@ class Shortcut(Running):
         self.assertIn("What arrived: no link here", said)
         self.assertEqual(self.kept(), [])
 
-    def test_holds_no_address_and_no_key(self):
-        flow = plistlib.dumps(make.workflow()).decode()
-        self.assertNotIn("https://", flow.replace("http://www.apple.com", ""))
-        self.assertEqual([a["WFWorkflowActionParameters"]["WFTextActionText"] for a in make.workflow()["WFWorkflowActions"][:2]], ["", ""])
+    def test_holds_the_address_and_no_key(self):
+        first, *rest = make.workflow("https://example.com/links")["WFWorkflowActions"]
+        self.assertEqual(first["WFWorkflowActionParameters"]["WFTextActionText"], "")
+        urls = [a["WFWorkflowActionParameters"]["WFURL"] for a in rest if "WFURL" in a["WFWorkflowActionParameters"]]
+        self.assertEqual(urls, ["https://example.com/links/api/links"] * 2)
 
 
 class Fetching(unittest.TestCase):

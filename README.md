@@ -45,7 +45,7 @@ and `fav` are true or false. Search finds tags as well.
     python3 extension/pack.py        # writes dist/muninn-extension/ and a zip of it
 
 In Chrome, Brave, Edge or another Chromium browser: open `chrome://extensions`, turn on Developer mode, choose
-Load unpacked and pick `dist/muninn-extension`. A page opens and asks for the address of your library and a key.
+Load unpacked and pick `dist/muninn-extension`. A page opens and asks for a key.
 
 Pressing the raven, or Alt+M, keeps the page at once with its title and description. The note is optional and is saved
 even if the popup just closes. Right-click keeps a link without opening it. If the library cannot be reached, links and
@@ -53,7 +53,7 @@ notes wait in the browser and are sent later. The number on the raven says how m
 
 ## The iPhone Shortcut
 
-    python3 shortcut/make.py Muninn-unsigned.shortcut
+    python3 shortcut/make.py Muninn-unsigned.shortcut https://example.com/muninn/    # the address of your library
     shortcuts sign --mode anyone --input Muninn-unsigned.shortcut --output Muninn.shortcut    # on a Mac
 
 Opening the signed file adds it and asks for the address of your library and a key. It then sits in the share sheet of every app. The link is saved
