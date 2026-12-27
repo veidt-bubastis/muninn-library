@@ -336,9 +336,9 @@ const hello = () => {
   const n = items.length;
   if (!ready) return "";
   if (!n) return "Nothing here yet. Save a link and it becomes the first feather in the raven's wing.";
-  if (n === 1) return "One link you read and liked. It is the first feather in the raven's wing.";
+  if (n === 1) return "One link you kept. It is the first feather in the raven's wing.";
   const wait = reading("later").length;
-  return `${n} links you ${wait ? `kept, ${wait} still to read` : "read and liked"}. ${n > FEATHERS ? `The newest ${FEATHERS} are the feathers` : "Each one is a feather"} in the raven's wing.`;
+  return `${n} links you kept${wait ? `, ${wait} still to read` : ""}. ${n > FEATHERS ? `The newest ${FEATHERS} are the feathers` : "Each one is a feather"} in the raven's wing.`;
 };
 const say = () => {
   const x = cur;
@@ -950,7 +950,15 @@ const fillShelf = (e, all, whole) => {
   e.innerHTML = h;
   const now = (k) => [...e.children].find((b) => b.dataset.k === k);
   if (had) now(pressed)?.focus({ preventScroll: true });
-  (now(pressed) || e.querySelector("[aria-pressed=true]"))?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  // only the row moves, and only for a new pick: on Reading the list below may be scrolled
+  const picks = [...shelf].join("\n"),
+    b = picks !== e.picks && (now(pressed) || e.querySelector("[aria-pressed=true]"));
+  e.picks = picks;
+  if (!b) return;
+  const at = b.getBoundingClientRect(),
+    row = e.getBoundingClientRect();
+  if (at.left < row.left) e.scrollLeft += at.left - row.left - 28;
+  else if (at.right > row.right) e.scrollLeft += at.right - row.right + 28;
 };
 const shelves = () => {
   const e = $("shelves");
@@ -1144,9 +1152,12 @@ const select = (yes) => {
   $("sel").setAttribute("aria-pressed", yes);
   $("app").classList.toggle("picking", yes);
   $("bar").hidden = !yes;
-  if (yes) $("tell").hidden = true;
   bar();
   for (const x of items) if (tiles.has(x.id)) badge(x, tiles.get(x.id));
+  if (yes || mode !== "wall") return;
+  // links that were changed out of the picked tags stay until here, so that a slip can be taken back
+  shown = found();
+  wall();
 };
 const bar = (naming = false) => {
   if (!picked) return;
@@ -1308,21 +1319,37 @@ const remove = async (all) => {
   shown = found();
   mode === "open" ? to(back) : redraw();
   flap();
+  const gone = [];
+  let why;
   try {
-    for (const x of all) await send(`links/${x.id}/remove`, {});
-    tell(all.length > 1 ? all.length + " links removed" : "Link removed", "Undo", async () => {
-      try {
-        for (const x of all) await send(`links/${x.id}/restore`, {});
-        await refresh();
-      } catch (e) {
-        tell(e.message);
-      }
-    });
+    for (const x of all) {
+      await send(`links/${x.id}/remove`, {});
+      gone.push(x);
+    }
   } catch (e) {
+    why = e.message;
     rev = -1;
     refresh();
-    tell("Not removed. " + e.message);
   }
+  if (!gone.length) return tell("Not removed. " + why);
+  const said = why
+    ? `${gone.length} of ${all.length} links removed. ${why}`
+    : all.length > 1
+      ? all.length + " links removed"
+      : "Link removed";
+  tell(said, "Undo", () => restore(gone));
+};
+const restore = async (gone) => {
+  const left = [...gone];
+  try {
+    while (left.length) {
+      await send(`links/${left[0].id}/restore`, {});
+      left.shift();
+    }
+  } catch (e) {
+    tell((left.length < gone.length ? left.length + " not back yet. " : "Not back yet. ") + e.message, "Try again", () => restore(left));
+  }
+  await refresh();
 };
 $("rm").onclick = () => remove([cur]);
 $("add").onsubmit = async (e) => {

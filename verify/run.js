@@ -213,6 +213,36 @@ const until = async (what, check) => {
     await until("and back together", () => kept_((l) => l.links.length === 73));
     assert.ok(!(await d.isVisible("#bar")));
 
+    // ---- the server stops answering halfway: what was removed can still come back
+    let asked = 0;
+    await d.route("**/remove", (r) => (++asked > 2 ? r.abort("internetdisconnected") : r.continue()));
+    await d.click("#sel");
+    for (const i of [0, 1, 2]) await d.click(`.t:not(.gone) >> nth=${i}`);
+    await d.click("#bb [data-do=rm]");
+    await until("told how many", async () => /^2 of 3 links removed/.test(await d.text("#said")));
+    await d.unroute("**/remove");
+    await d.click("#sel");
+    assert.ok(await d.isVisible("#act"), "undo stays while selecting");
+    await d.click("#act");
+    await until("the two are back", () => kept_((l) => l.links.length === 73));
+    await d.click("#bx");
+
+    // ---- links changed out of the picked tags leave the wall with Done
+    await shelf("sales");
+    await d.click("#sel");
+    await d.click(".t:not(.gone) >> nth=0");
+    await d.click("#bb [data-do=fav]");
+    await d.click("#bx");
+    await shelf("Favorites");
+    assert.equal(await left(), 1);
+    await d.click("#sel");
+    await d.click(".t:not(.gone) >> nth=0");
+    await d.click("#bb [data-do=fav]");
+    await d.click("#bx");
+    assert.equal(await left(), 0);
+    await shelf("Favorites");
+    await shelf("sales");
+
     // ---- the Tags page: rename, join, remove, and into one
     await d.click("#nt");
     assert.equal(await d.text(".tt b"), "sales");
@@ -275,6 +305,18 @@ const until = async (what, check) => {
     assert.equal(await halves(), "0,4");
     assert.equal((await d.$$("#rl li")).length, 4);
     await d.shot("11-reading-tags");
+    await d.setViewportSize({ width: 1440, height: 420 });
+    await d.$eval("#reading", (e) => (e.scrollTop = 200));
+    await d.click("#rl .ck >> nth=2");
+    await d.waitForTimeout(1600);
+    assert.equal(await halves(), "1,3");
+    assert.ok((await d.$eval("#reading", (e) => e.scrollTop)) > 20, "the list stays where it was scrolled to");
+    await d.setViewportSize({ width: 1440, height: 900 });
+    await d.click("#rt button >> nth=0");
+    await d.click("#rl .ck");
+    await d.waitForTimeout(1600);
+    await d.click("#rt button >> nth=1");
+    assert.equal(await halves(), "0,4");
     await row("Favorites");
     assert.equal(await halves(), "0,1", "Favorites narrows what the tags show");
     await d.click("#rl .go");
