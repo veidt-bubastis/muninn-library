@@ -199,6 +199,10 @@ input:not([type="checkbox"]):focus {
 #kp {
   max-width: 13.5em;
 }
+#kb {
+  max-width: none;
+  margin-top: 6px;
+}
 /* the first time, it opens as a page of its own and has the whole window */
 .tab,
 .tab body {
