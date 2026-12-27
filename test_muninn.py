@@ -323,23 +323,24 @@ class App(Running):
 class Shortcut(Running):
     """Plays the iPhone Shortcut's own steps against the real server, the way Shortcuts would."""
 
-    def play(self, shared, note, key):
-        """note None: the question is closed without an answer. Returns what the notification says, if there is one."""
+    def play(self, shared, note, key, links=None):
+        """note None: the question is closed without an answer. links: what Shortcuts finds in it. Returns what the notification says, if there is one."""
         known, skip = {}, False
         flow = plistlib.loads(plistlib.dumps(make.workflow()))
         for asks, told in zip(flow["WFWorkflowImportQuestions"], [self.base + "/", key], strict=True):
             flow["WFWorkflowActions"][asks["ActionIndex"]]["WFWorkflowActionParameters"][asks["ParameterKey"]] = told
 
+        def look(var):
+            return shared if var["Type"] == "ExtensionInput" else known[var["OutputUUID"]]
+
         def read(part):
             value = part["Value"]
             if part["WFSerializationType"] == "WFTextTokenAttachment":
-                return shared if value["Type"] == "ExtensionInput" else known[value["OutputUUID"]]
+                return look(value)
             said = value["string"]
-            for place, var in value.get("attachmentsByRange", {}).items():
-                at = int(place[1:].split(",")[0])
-                self.assertEqual(said[at], make.GAP)
-                said = said[:at] + str(known[var["OutputUUID"]]) + said[at + 1:]
-            return said
+            places = {int(place[1:].split(",")[0]): var for place, var in value.get("attachmentsByRange", {}).items()}
+            self.assertEqual(sorted(places), [i for i, letter in enumerate(said) if letter == make.GAP])
+            return "".join(str(look(places[i])) if i in places else letter for i, letter in enumerate(said))
 
         def table(part):
             return {read(r["WFKey"]): read(r["WFValue"]) for r in part["Value"]["WFDictionaryFieldValueItems"]}
@@ -354,7 +355,7 @@ class Shortcut(Running):
             elif kind == "gettext":
                 out = given["WFTextActionText"]
             elif kind == "detect.link":
-                out = "\n".join(w for w in read(given["WFInput"]).split() if w.startswith("http"))
+                out = "\n".join(links if links is not None else [w for w in read(given["WFInput"]).split() if w.startswith("http")])
             elif kind == "downloadurl":
                 self.assertEqual(read(given["WFURL"]), self.base + "/api/links")
                 key = table(given["WFHTTPHeaders"])["Authorization"].removeprefix("Bearer ")
@@ -383,9 +384,16 @@ class Shortcut(Running):
         self.play("https://example.com/b", "", self.token)
         self.assertEqual(sorted(self.kept()), [("https://example.com/a", ""), ("https://example.com/b", "")])
 
+    def test_a_link_that_shortcuts_misses_is_still_saved(self):
+        self.assertIsNone(self.play("Look at this post https://x.com/a/status/1?s=46", "", self.token, links=[]))
+        self.assertIsNone(self.play("A page", "", self.token, links=["https://example.com/behind-the-words"]))
+        self.assertEqual(len(self.kept()), 2)
+
     def test_says_why_nothing_was_saved(self):
-        self.assertEqual(self.play("https://example.com/a", "x", "wrong"), "That key does not work. Make a new one in Muninn.")
-        self.assertIn("not a web address", self.play("no link here", "x", self.token))
+        self.assertIn("That key does not work. Make a new one in Muninn.", self.play("https://example.com/a", "x", "wrong"))
+        said = self.play("no link here", "x", self.token)
+        self.assertIn("not a web address", said)
+        self.assertIn("What arrived: no link here", said)
         self.assertEqual(self.kept(), [])
 
     def test_holds_no_address_and_no_key(self):

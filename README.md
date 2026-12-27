@@ -47,7 +47,8 @@ notes wait in the browser and are sent later. The number on the raven says how m
     shortcuts sign --mode anyone --input Muninn-unsigned.shortcut --output Muninn.shortcut    # on a Mac
 
 Opening the signed file adds it and asks for the address of your library and a key. It then sits in the share sheet of every app. The link is saved
-first and the note is asked after, so closing the question loses nothing. Run without sharing, it takes the copied link.
+first and the note is asked after, so closing the question loses nothing. Run without sharing, it takes the copied link. When nothing
+could be saved, the notification shows what the app handed over.
 
 ## What is read from each place
 
