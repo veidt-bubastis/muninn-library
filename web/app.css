@@ -122,8 +122,15 @@ textarea::placeholder {
   touch-action: pan-x;
   mask-image: linear-gradient(90deg, #000 calc(100% - 28px), transparent);
 }
-#shelves .tag {
+#shelves .tag,
+#rs .tag {
   flex: none;
+}
+#rs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  width: 100%;
 }
 /* A tag is a block of its own colour, like the tiles on the wall. Everything that acts is round. */
 .tag {
@@ -195,7 +202,9 @@ textarea::placeholder {
 #tl:empty {
   display: none;
 }
-#tl .tag::after {
+#tl .tag::after,
+#shelves [aria-pressed="true"]:not([data-k=""])::after,
+#rs [aria-pressed="true"]:not([data-k=""])::after {
   content: "\00d7" / "";
   font-weight: 450;
 }
@@ -1110,6 +1119,20 @@ mark {
   }
   #rl li {
     gap: 0 14px;
+  }
+  .bd {
+    flex-direction: column; /* two signs side by side would cover the name of the site */
+  }
+  #rs {
+    scroll-padding: 0 28px;
+    flex-wrap: nowrap;
+    width: 100cqw;
+    margin: 0 -20px;
+    padding: 0 20px;
+    overflow: auto hidden;
+    scrollbar-width: none;
+    touch-action: pan-x pan-y;
+    mask-image: linear-gradient(90deg, transparent, #000 20px calc(100% - 20px), transparent);
   }
   #bar {
     left: 0;

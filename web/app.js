@@ -7,7 +7,7 @@ const $ = (i) => document.getElementById(i),
 const calm = matchMedia("(prefers-reduced-motion: reduce)");
 let items = [],
   shown = items,
-  shelf = "", // what the library is narrowed to: fav, none (no tag yet), or # and a tag
+  shelf = new Set(), // what is picked in the row of tags: fav, none (no tag yet), or # and a tag
   tab = "later", // the half of the Reading screen that shows
   picked = null, // the links selected on the wall, while selecting
   from = "", // tags, when the wall was opened from there
@@ -22,11 +22,16 @@ const reading = (k) => {
   const all = items.filter((x) => x.reading === k);
   return k === "read" ? all.sort((a, b) => b.readAt - a.readAt) : all;
 };
-const narrowed = () => !!shelf || words().length > 0;
+// Several tags show the links that have any of them. Favorites narrows whatever is picked beside it.
+const fits = (x) => {
+  const tags = [...shelf].filter((k) => k !== "fav");
+  return (!shelf.has("fav") || x.fav) && (!tags.length || tags.some((k) => on(k)(x)));
+};
+const narrowed = () => shelf.size > 0 || words().length > 0;
 const found = () => {
-  if (mode === "reading" || (mode === "open" && back === "reading")) return reading(tab);
+  if (mode === "reading" || (mode === "open" && back === "reading")) return reading(tab).filter(fits);
   const w = words(),
-    all = shelf ? items.filter(on(shelf)) : items;
+    all = shelf.size ? items.filter(fits) : items;
   return w.length ? all.filter((x) => w.every((k) => x.hay.includes(k))) : all;
 };
 const tagged = (x, w) => x.tags.map((t) => "#" + t).filter((t) => w.some((k) => fold(t).includes(k)));
@@ -354,7 +359,14 @@ const pick = (x) => {
   if (x) pluck(x.slot);
 };
 const MISS = "Nothing by that name. Try one word from the title, the site or your note.";
-const empty = () => (words().length ? MISS : shelf === "none" ? "Every link has a tag." : "No links here yet.");
+const empty = () =>
+  words().length
+    ? MISS
+    : shelf.has("none") && shelf.size === 1
+      ? "Every link has a tag."
+      : shelf.size
+        ? "Nothing here fits what you picked."
+        : "No links here yet.";
 const line = (x) => [x.host, x.day, { later: "to read", read: "read" }[x.reading], x.fav && "favorite"].filter(Boolean).join(", ");
 const blocks = (x) =>
   x.tags.length ? `<i class="ts">${x.tags.map((t) => `<i class="tag" style="${paintOf(t)}">${esc(t)}</i>`).join("")}</i>` : "";
@@ -891,10 +903,10 @@ const returned = () => {
 };
 
 // ---------- tags: each one has its own colours ----------
-const count = () => {
+const count = (all = items) => {
   dye();
   const n = new Map();
-  for (const x of items) for (const t of x.tags) n.set(t, (n.get(t) || 0) + 1);
+  for (const x of all) for (const t of x.tags) n.set(t, (n.get(t) || 0) + 1);
   return new Map([...n].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])));
 };
 let pals = new Map();
@@ -916,32 +928,42 @@ const paintOf = (t) => {
   if (mode === "open" && cur?.pal[0] === g) [g, i] = [i, g];
   return `--tg:${g};--ti:${i}`;
 };
-const shelves = () => {
-  const e = $("shelves"),
-    n = [...count()],
-    much = items.filter((x) => x.fav).length,
-    plain = (k, name, much) =>
-      `<button class="tag line" type="button" data-k="${k}" aria-pressed="${k === shelf}">${name} <small>${much}</small></button>`;
-  let h = much || shelf === "fav" ? plain("fav", "Favorites", much) : "";
-  if (shelf === "none") h += plain("none", "No tag yet", items.filter(on("none")).length);
-  h += n
-    .map(
-      ([t, much]) =>
-        `<button class="tag" type="button" style="${paintOf(t)}" data-k="#${esc(t)}" aria-pressed="${"#" + t === shelf}">${esc(t)} <small>${much}</small></button>`,
-    )
-    .join("");
-  if (h && mode === "wall") h = plain("", "All", items.length) + h;
-  e.hidden = !h || !/home|list|wall/.test(mode);
-  $("app").classList.toggle("shelved", !e.hidden);
+// The row of tags to pick from. It stands under the search, and on the Reading screen above its list.
+let pressed = null; // the one just pressed stays in sight. A tap on an iPhone does not focus it
+const fillShelf = (e, all, whole) => {
+  const n = count(all),
+    stars = all.filter((x) => x.fav).length,
+    one = (k, name, much, style = "") => {
+      const is = k ? shelf.has(k) : !shelf.size;
+      return `<button class="tag${style ? "" : " line"}" type="button"${style && ` style="${style}"`} data-k="${esc(k)}" aria-pressed="${is}">${esc(name)} <small>${much}</small></button>`;
+    };
+  // what is picked stays in the row even when nothing has it any more, so it can be taken off
+  for (const k of shelf) if (k[0] === "#" && !n.has(k.slice(1))) n.set(k.slice(1), 0);
+  let h = stars || shelf.has("fav") ? one("fav", "Favorites", stars) : "";
+  if (shelf.has("none")) h += one("none", "No tag yet", all.filter(on("none")).length);
+  for (const [t, much] of n) h += one("#" + t, t, much, paintOf(t));
+  if (h && whole) h = one("", "All", all.length) + h;
+  e.hidden = !h;
   if (e.was === h) return;
+  const had = e.contains(document.activeElement);
   e.was = h;
   e.innerHTML = h;
-  e.querySelector("[aria-pressed=true]")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  const now = (k) => [...e.children].find((b) => b.dataset.k === k);
+  if (had) now(pressed)?.focus({ preventScroll: true });
+  (now(pressed) || e.querySelector("[aria-pressed=true]"))?.scrollIntoView({ block: "nearest", inline: "nearest" });
+};
+const shelves = () => {
+  const e = $("shelves");
+  fillShelf(e, items, mode === "wall");
+  e.hidden ||= !/home|list|wall/.test(mode);
+  $("app").classList.toggle("shelved", !e.hidden);
 };
 const narrow = (k) => {
   flush();
-  shelf = k === shelf ? "" : k;
+  if (!k) shelf.clear();
+  else if (!shelf.delete(k)) shelf.add(k);
   cur = null;
+  if (mode === "reading") return readings();
   if (mode === "wall") {
     shown = found();
     $("wall").scrollTop = 0;
@@ -954,9 +976,16 @@ const narrow = (k) => {
   $("list").scrollTop = 0;
   if (narrowed() && shown.length) pick(shown[0]);
 };
-$("shelves").onclick = (e) => {
+$("shelves").onclick = $("rs").onclick = (e) => {
   const b = e.target.closest("button");
-  if (b) narrow(b.dataset.k);
+  if (!b) return;
+  narrow((pressed = b.dataset.k));
+  pressed = null;
+};
+// Every screen starts with nothing picked and nothing typed.
+const clear = () => {
+  $("q").value = "";
+  shelf.clear();
 };
 
 // The Tags page: a wall of tags, the bigger the more links they hold.
@@ -973,8 +1002,8 @@ const editTag = async (change) => {
   }
 };
 const showTag = (k) => {
-  $("q").value = "";
-  shelf = k;
+  clear();
+  shelf.add(k);
   cur = null;
   top0 = 0;
   from = "tags";
@@ -1061,13 +1090,14 @@ const edit = (e, t, w, h) => {
 
 // ---------- reading: what is waiting, and what is done ----------
 const readings = () => {
-  dye();
+  const much = (k) => reading(k).filter(fits).length;
+  fillShelf($("rs"), reading(tab), true);
   const [a, b] = $("rt").children;
   for (const [e, k] of [
     [a, "later"],
     [b, "read"],
   ]) {
-    e.lastChild.textContent = reading(k).length;
+    e.lastChild.textContent = much(k);
     e.setAttribute("aria-pressed", k === tab);
     e.onclick = () => {
       tab = k;
@@ -1085,7 +1115,7 @@ const readings = () => {
             `<li data-i="${x.id}"><button class="ck" type="button" role="checkbox" aria-checked="${tab === "read"}" aria-label="Read: ${esc(x.name)}">${TICK}</button><button class="go" type="button"><b class="wide">${esc(x.name)}</b><small>${esc([x.host, tab === "read" ? "read " + dayOf(x.readAt) : "saved " + x.day, x.fav && "favorite"].filter(Boolean).join(", "))}</small>${blocks(x)}</button><a class="txt" href="${esc(x.url)}" target="_blank" rel="noopener" aria-label="Open ${esc(x.name)}">Open</a></li>`,
         )
         .join("")
-    : `<li class="lead">${tab === "read" ? "Links you mark as read show up here." : "Nothing is waiting. Mark a link To read and it shows up here."}</li>`;
+    : `<li class="lead">${shelf.size ? empty() : tab === "read" ? "Links you mark as read show up here." : "Nothing is waiting. Mark a link To read and it shows up here."}</li>`;
   [...$("rl").querySelectorAll("[data-i]")].forEach((li, i) => {
     const x = shown[i],
       [ck, open] = li.children;
@@ -1099,7 +1129,7 @@ const readings = () => {
       ck.setAttribute("aria-checked", done);
       pluck(done ? 9 : 4);
       li.classList.toggle("moved", x.reading !== tab);
-      [a, b].forEach((e, j) => (e.lastChild.textContent = reading(j ? "read" : "later").length));
+      [a, b].forEach((e, j) => (e.lastChild.textContent = much(j ? "read" : "later")));
       clearTimeout(readings.soon);
       // the row stays a moment, so a slip can be taken back where it happened
       readings.soon = setTimeout(() => mode === "reading" && readings(), 1400);
@@ -1182,7 +1212,7 @@ $("bf").onsubmit = (e) => {
   changed();
 };
 const home = () => {
-  $("q").value = shelf = "";
+  clear();
   shown = items;
   cur = null;
   to("home");
@@ -1215,18 +1245,19 @@ $("home").onclick = () => {
   flap();
 };
 $("nr").onclick = () => {
+  clear();
   cur = null;
   to("reading");
 };
 $("nt").onclick = () => {
   editing = "";
-  $("q").value = shelf = "";
+  clear();
   cur = null;
   to("tags");
 };
 $("mode").onclick = () => {
   from = "";
-  $("q").value = shelf = "";
+  clear();
   shown = items;
   cur = null;
   top0 = 0;
@@ -1310,7 +1341,7 @@ $("add").onsubmit = async (e) => {
       seat(items);
     }
     if (mode === "add") {
-      $("q").value = shelf = "";
+      clear();
       shown = items;
       if (!calm.matches) P.B = 0.9;
       pull(x);
@@ -1477,7 +1508,7 @@ $("bye").onclick = async () => {
     tiles.forEach((e) => e.remove());
     tiles.clear();
     cur = feather = null;
-    $("q").value = shelf = "";
+    clear();
     to("door");
   } catch (e) {
     tell(e.message);

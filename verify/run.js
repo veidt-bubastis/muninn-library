@@ -181,6 +181,17 @@ const until = async (what, check) => {
       shelf = (name) => d.click(`#shelves button:text-matches("^${name}")`);
     await shelf("sales");
     assert.equal((await d.$$(".t:not(.gone)")).length, 10);
+    const left = async () => (await d.evaluate(() => muninn.shown())).length,
+      either = await kept_((l) => l.links.filter((x) => x.tags.includes("sales") || x.tags.includes("design")).length);
+    await shelf("design");
+    assert.equal(await left(), either, "a second tag adds its links");
+    assert.ok(either > 10);
+    assert.equal((await d.$$("#shelves [aria-pressed=true]")).length, 2);
+    await shelf("sales");
+    assert.ok((await left()) < either, "pressed again, it is off");
+    await shelf("All");
+    assert.equal(await left(), 73);
+    await shelf("sales");
     await d.click("#sel");
     for (const i of [0, 1, 2]) await d.click(`.t:not(.gone) >> nth=${i}`);
     assert.equal(await d.text("#bn"), "3 selected");
@@ -253,6 +264,27 @@ const until = async (what, check) => {
     await d.click("#bk");
     assert.ok(await d.isVisible("#reading"));
 
+    // ---- the same row of tags on Reading
+    const row = (name) => d.click(`#rs button:text-matches("^${name}")`),
+      halves = () => d.$$eval("#rt span", (e) => e.map((x) => x.textContent).join());
+    await d.click("#rt button >> nth=1");
+    assert.equal(await halves(), "4,5");
+    await row("selling");
+    assert.equal(await halves(), "0,3");
+    await row("long reads");
+    assert.equal(await halves(), "0,4");
+    assert.equal((await d.$$("#rl li")).length, 4);
+    await d.shot("11-reading-tags");
+    await row("Favorites");
+    assert.equal(await halves(), "0,1", "Favorites narrows what the tags show");
+    await d.click("#rl .go");
+    assert.equal(await d.text("#at"), "1 of 1");
+    await d.click("#bk");
+    assert.equal(await halves(), "0,1", "still picked after a look at a link");
+    await row("All");
+    await d.click("#rt button >> nth=0");
+    assert.equal(await halves(), "4,5");
+
     // ---- back from a page that was waiting to be read
     await d.evaluate(() => document.querySelector("#rl a").addEventListener("click", (e) => e.preventDefault()));
     await d.click("#rl a >> nth=0");
@@ -324,6 +356,13 @@ const until = async (what, check) => {
     await m.tap("#mode");
     await m.waitForTimeout(1500);
     await m.shot("3-wall");
+    await m.tap("#nr");
+    const seen = () => m.$eval("#rs", (e) => e.scrollLeft);
+    await m.$eval("#rs", (e) => (e.scrollLeft = 40));
+    const was = await seen();
+    await m.$eval("#rs button:last-child", (b) => b.click()); // as on an iPhone, where a tap gives no focus
+    assert.ok((await seen()) >= was, "the row does not jump back");
+    await m.tap("#mode");
     await m.tap("#sel");
     await m.tap(".t >> nth=0");
     await m.shot("3-select");

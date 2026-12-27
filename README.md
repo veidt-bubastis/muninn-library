@@ -36,6 +36,9 @@ A link can have tags, can be marked To read or Read, and can be a favorite. The 
 done, to tick off. On the wall, Select marks or tags several links at once. The Tags page shows every tag as a block, the
 bigger the more links it holds. Renaming a tag to one that exists joins the two.
 
+The row of tags above the wall and above the Reading list filters them. Two tags show the links that have either one, and
+Favorites keeps only the favorites among those. Press a tag again to take it off.
+
 They can be typed in the note, on the phone too: `#sales` becomes a tag, `#later` or `#read` says where you are with it, and
 `#fav` makes it a favorite. Those at the end leave the note. In a request, `tags` is a list that adds to the tags the link
 has, `reading` is `later`, `read` or empty, and `fav` is true or false. Search finds tags as well.
