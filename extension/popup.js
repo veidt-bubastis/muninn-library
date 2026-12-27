@@ -26,7 +26,9 @@ const size = () => {
   cv.width = W * Rt;
   cv.height = H * Rt;
   const at = !tab
-    ? { x: W * 0.8, y: H * 0.38, z: H * 0.3 }
+    ? !$("key").hidden
+      ? { x: W * 0.85, y: H * 0.28, z: H * 0.2 } // two fields need the lower half
+      : { x: W * 0.82, y: H * 0.31, z: H * 0.24 } // the note is written under it
     : W <= 760
       ? { x: W * 0.62, y: H * 0.25, z: H * 0.15 }
       : { x: W * 0.8, y: H * 0.5, z: Math.min(H * 0.36, W * 0.24) };
@@ -154,6 +156,7 @@ const ready = () => {
 const enterKey = (why = "") => {
   $("catch").hidden = true;
   $("key").hidden = false;
+  size();
   gather = true;
   $("kb").textContent = why;
   $("ka").value = home;
@@ -165,6 +168,7 @@ const enterKey = (why = "") => {
       await ask({ do: "connect", home: $("ka").value.trim(), key: $("kk").value.trim() });
       ({ home } = await chrome.storage.local.get("home"));
       $("key").hidden = true;
+      size();
       ready();
     } catch (err) {
       $("kb").textContent = err.message;
