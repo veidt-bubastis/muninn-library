@@ -15,8 +15,12 @@
   <a id="co" class="pill" target="_blank" rel="noopener" hidden>Open your library</a>
   <form id="cf">
     <label for="cn">Why keep it?</label>
-    <textarea id="cn" maxlength="2000" placeholder="A few words you would search for"></textarea>
-    <label class="ck" hidden><input id="cr" type="checkbox" disabled><span>Send it to Radar too</span></label>
+    <textarea id="cn" maxlength="2000" placeholder="A few words to search for. #sales makes a tag"></textarea>
+    <div class="cks">
+      <label class="ck"><input id="cl" type="checkbox"><span>To read</span></label>
+      <label class="ck"><input id="cs" type="checkbox"><span>Favorite</span></label>
+      <label class="ck" id="cw" hidden><input id="cr" type="checkbox" disabled><span>Radar</span></label>
+    </div>
     <div class="acts"><button class="pill" type="submit">Done</button><button id="cu" class="txt" type="button" hidden>Undo</button></div>
   </form>
 </main>

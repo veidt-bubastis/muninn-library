@@ -96,13 +96,22 @@ const keepPage = async () => {
 
   // from here on, whatever is typed is safe even if the popup closes
   const port = chrome.runtime.connect(),
-    draft = () => ({ url: front.url, note: $("cn").value.trim(), radar: $("cr").checked });
+    marks = {}, // only the ones that were pressed, so the others stay as they are in the library
+    draft = () => ({ url: front.url, note: $("cn").value.trim(), radar: $("cr").checked, ...marks });
   let got;
   $("cn").oninput = $("cr").onchange = () => {
     $("cr").disabled = !$("cn").value.trim();
     if ($("cr").disabled) $("cr").checked = false;
     port.postMessage(draft());
   };
+  for (const [id, name] of [
+    ["cl", "later"],
+    ["cs", "fav"],
+  ])
+    $(id).onchange = () => {
+      marks[name] = $(id).checked;
+      port.postMessage(draft());
+    };
   $("cn").onkeydown = (e) => {
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
       e.preventDefault();
@@ -111,7 +120,7 @@ const keepPage = async () => {
   };
   $("cf").onsubmit = (e) => {
     e.preventDefault();
-    leave("Kept"); // closing sends the note
+    leave("Kept"); // closing sends the note and the marks
   };
   $("cn").focus();
 
@@ -124,9 +133,11 @@ const keepPage = async () => {
     return show("Not kept", page.title, e.message);
   }
   gather = true;
-  $("cf").querySelector(".ck").hidden = !got.radar;
+  $("cw").hidden = !got.radar;
   if (got.waiting) return show("Caught", page.title, "Muninn cannot be reached now. This will be sent as soon as it can.");
   x = make(got.link);
+  if (!("later" in marks)) $("cl").checked = x.unread;
+  if (!("fav" in marks)) $("cs").checked = x.fav;
   if (got.already) {
     $("cf").querySelector("label").textContent = x.note ? "Add to your note" : "Why keep it?";
     return show("Kept before", x.name, `${x.src}, saved ${x.day}`);

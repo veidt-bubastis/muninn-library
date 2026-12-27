@@ -40,12 +40,12 @@ const monthOf = (added) => {
   return d.toLocaleString("en", d.getFullYear() === new Date().getFullYear() ? { month: "long" } : { month: "long", year: "numeric" });
 };
 
-export const setNote = (x, note) => {
-  x.note = note;
-  x.hay = fold([x.title, x.desc, note, x.url].join("\n"));
+// What search looks through.
+export const index = (x) => {
+  x.hay = fold([x.title, x.desc, x.note, x.url, ...x.tags.map((t) => "#" + t)].join("\n"));
 };
 
-// Bring a link up to date with what the server says. `mine` keeps a note that is still on its way there.
+// Bring a link up to date with what the server says. `mine` keeps the note, marks and tags that are still on their way there.
 export const update = (x, r, mine) => {
   const src = site(r.host);
   Object.assign(x, {
@@ -66,8 +66,8 @@ export const update = (x, r, mine) => {
     pat: Math.floor(hash(r.url + "p") * 4),
     pal: PAL[(r.id * 4 + 3) % PAL.length],
   });
-  if (!mine) x.ring = r.radar;
-  setNote(x, mine ? x.note : r.note);
+  if (!mine) Object.assign(x, { note: r.note, ring: r.radar, unread: !!r.later, fav: !!r.fav, tags: r.tags || [] });
+  index(x);
   return x;
 };
 export const make = (r) => update({ slot: -1 }, r);

@@ -1,22 +1,28 @@
 // The page: which screen is showing, what moves, and what a click does.
 import { FE, FT, wing, rgb, stage } from "./raven.js";
-import { HOME, PAL, FEATHERS, fold, brief, setNote, update, make, seat, api } from "./library.js";
+import { HOME, PAL, FEATHERS, fold, brief, index, update, make, seat, api } from "./library.js";
 
 const $ = (i) => document.getElementById(i),
   esc = (s) => s.replace(/[&<>"']/g, (c) => "&#" + c.charCodeAt(0) + ";");
 const calm = matchMedia("(prefers-reduced-motion: reduce)");
 let items = [],
   shown = items,
-  mode = "home", // home, list (searching from home), wall, open, add, keys, door
+  shelf = "", // what the library is narrowed to: later, fav, or # and a tag
+  pins = [], // the tags that work as folders
+  mode = "home", // home, list (narrowed from home), wall, open, add, keys, door
   cur = null,
   ready = false,
   sound = false;
 const where = (x) => `${x.src}, saved ${x.day}`;
 const words = () => fold($("q").value.trim()).split(/\s+/).filter(Boolean);
+const on = (k) => (x) => (k === "later" ? x.unread : k === "fav" ? x.fav : x.tags.includes(k.slice(1)));
+const narrowed = () => !!shelf || words().length > 0;
 const found = () => {
-  const w = words();
-  return w.length ? items.filter((x) => w.every((k) => x.hay.includes(k))) : items;
+  const w = words(),
+    all = shelf ? items.filter(on(shelf)) : items;
+  return w.length ? all.filter((x) => w.every((k) => x.hay.includes(k))) : all;
 };
+const tagged = (x, w) => x.tags.map((t) => "#" + t).filter((t) => w.some((k) => fold(t).includes(k)));
 // The text with every match marked.
 const lit = (s, w) => {
   const c = [...s],
@@ -99,11 +105,11 @@ let turn = null,
   feather = null;
 const place = () => {
   const s = small();
-  const f = s ? { x2: W * 0.66, y2: H * 0.29, z2: H * 0.142 } : { x2: W * 0.785, y2: H * 0.545, z2: H * 0.345 };
+  const f = s ? { x2: W * 0.66, y2: H * 0.29 - $("open").scrollTop, z2: H * 0.142 } : { x2: W * 0.785, y2: H * 0.545, z2: H * 0.345 };
   if (mode === "keys" && s) return { x: W * 0.5, y: H * 0.86, z: Math.min(W * 0.17, H * 0.08), ...f };
   if (mode === "list")
     return s
-      ? { x: W * 0.52, y: 112 + H * 0.12, z: Math.min(W * 0.2, H * 0.09), ...f }
+      ? { x: W * 0.52, y: ($("shelves").hidden ? 112 : 160) + H * 0.12, z: Math.min(W * 0.2, H * 0.09), ...f }
       : { x: W * 0.8, y: H * 0.5, z: Math.min(H * 0.29, W * 0.165), ...f };
   return s
     ? { x: W * 0.52, y: H * 0.33, z: Math.min(W * 0.3, H * 0.142), ...f }
@@ -121,7 +127,8 @@ const step = (ms) => {
     Object.assign(P, t);
     step.jump = 0;
   }
-  for (const k of ["x", "y", "z", "x2", "y2", "z2"]) go1(k, t[k], dt, 4);
+  for (const k of ["x", "y", "z", "x2", "z2"]) go1(k, t[k], dt, 4);
+  go1("y2", t.y2, dt, mode === "open" ? 18 : 4); // on a phone it scrolls away with the words
   const single = mode === "open",
     M = single ? 1 : 0;
   // a constant-rate morph reads as pouring, so M moves linearly
@@ -176,7 +183,7 @@ const step = (ms) => {
     ["--g", "--i", "--h"].forEach((k, i) => document.documentElement.style.setProperty(k, css[i]));
   }
   const own = new Map(items.map((x) => [x.slot, x])),
-    q = words().length > 0;
+    q = narrowed();
   FE.forEach((f, i) => {
     const s = st[i],
       x = f[7] < 0 ? null : own.get(f[7]),
@@ -315,7 +322,8 @@ const hello = () => {
   if (!ready) return "";
   if (!n) return "Nothing here yet. Save a link and it becomes the first feather in the raven's wing.";
   if (n === 1) return "One link you read and liked. It is the first feather in the raven's wing.";
-  return `${n} links you read and liked. ${n > FEATHERS ? `The newest ${FEATHERS} are the feathers` : "Each one is a feather"} in the raven's wing.`;
+  const wait = items.filter((x) => x.unread).length;
+  return `${n} links you ${wait ? `kept, ${wait} still to read` : "read and liked"}. ${n > FEATHERS ? `The newest ${FEATHERS} are the feathers` : "Each one is a feather"} in the raven's wing.`;
 };
 const say = () => {
   const x = cur;
@@ -335,14 +343,15 @@ const pick = (x) => {
   if (x) pluck(x.slot);
 };
 const MISS = "Nothing by that name. Try one word from the title, the site or your note.";
+const empty = () => (words().length ? MISS : shelf === "later" ? "Nothing left to read." : "No links here yet.");
 const rows = () => {
   const w = words(),
     n = shown.length;
-  let h = `<h2>${n ? n + (n === 1 ? " link" : " links") : MISS}</h2>`;
+  let h = `<h2>${n ? n + (n === 1 ? " link" : " links") : empty()}</h2>`;
   for (const x of shown) {
     const inD = x.desc && w.some((k) => fold(x.desc).includes(k) && !fold(x.title + x.note).includes(k)),
       s = inD ? x.desc : x.note;
-    h += `<button type="button" data-i="${x.id}"><b class="wide">${lit(x.name, w)}</b>${s ? `<span>${lit(s, w)}</span>` : ""}<small>${lit(x.host, w)}, ${x.day}</small></button>`;
+    h += `<button type="button" data-i="${x.id}"><b class="wide">${lit(x.name, w)}</b>${s ? `<span>${lit(s, w)}</span>` : ""}<small>${lit([x.host, x.day, x.unread && "to read", x.fav && "favorite", ...x.tags.map((t) => "#" + t)].filter(Boolean).join(", "), w)}</small></button>`;
   }
   $("list").innerHTML = h;
   [...$("list").querySelectorAll("button")].forEach((b, i) => {
@@ -419,7 +428,7 @@ const wall = () => {
   grid.querySelectorAll(".x").forEach((e) => e.remove());
   $("wall").classList.toggle("strip", strip);
   $("none").hidden = shown.length > 0;
-  $("none").textContent = shown.length ? "" : items.length ? MISS : hello();
+  $("none").textContent = shown.length ? "" : items.length ? empty() : hello();
   const keep = new Set(out.map((o) => o[0].id));
   for (const [id, e] of tiles)
     if (!keep.has(id)) {
@@ -475,7 +484,8 @@ const wall = () => {
       extra = x.title ? (inD ? x.desc : x.note) : "";
     b.innerHTML = lit(label(x), w);
     sm.innerHTML =
-      (extra && (x.img || cw > ch || inD) ? `<span class="n${inD ? " m" : ""}">${lit(extra, w)}<br></span>` : "") + lit(x.src, w);
+      (extra && (x.img || cw > ch || inD) ? `<span class="n${inD ? " m" : ""}">${lit(extra, w)}<br></span>` : "") +
+      lit([x.src, x.unread && "to read", x.fav && "favorite", ...tagged(x, w)].filter(Boolean).join(", "), w);
     const key = [Math.round(tw), Math.round(th), x.ring, x.url, label(x), strip] + "",
       changed = e.key !== key;
     if (changed) {
@@ -584,10 +594,13 @@ const settle = () => {
     e.style.transform = "";
   }
 };
+let spot = 0; // where the open link was in the list, for when it has just left it, like a read one leaves To read
 const go = (d) => {
-  const n = shown.length;
-  if (n < 2) return;
-  const x = shown[(Math.max(0, shown.indexOf(turn ? turn.x : cur)) + d + n) % n];
+  const n = shown.length,
+    now = turn ? turn.x : cur,
+    i = shown.indexOf(now);
+  if (!n || (n === 1 && i === 0)) return;
+  const x = shown[((i < 0 ? spot - (d > 0) : i) + d + n) % n];
   document.activeElement?.blur?.();
   pluck(x.slot);
   flush();
@@ -606,7 +619,7 @@ $("pv").onclick = () => go(-1);
 $("nx").onclick = () => go(1);
 let sw = null;
 $("app").addEventListener("pointerdown", (e) => {
-  if (mode === "open" && e.pointerType === "touch" && !turn && document.activeElement !== $("note"))
+  if (mode === "open" && e.pointerType === "touch" && !turn && !/INPUT|TEXTAREA/.test(document.activeElement?.tagName))
     sw = { x: e.clientX, y: e.clientY, t: e.timeStamp, id: e.pointerId };
 });
 $("app").addEventListener("pointermove", (e) => {
@@ -681,6 +694,8 @@ const to = (m) => {
   $("mode").textContent = m === "wall" ? "The raven" : "All links";
   turn = null;
   hold = false;
+  if (m === "list" || m === "wall") shown = found();
+  shelves();
   if (m === "wall") {
     reach = top0 + H * 3;
     wall();
@@ -723,8 +738,10 @@ const facts = () => {
   if (document.activeElement !== $("note")) $("note").value = x.note;
   $("go").href = x.url;
   $("bk").textContent = back === "list" ? "Back to the list" : back === "wall" ? "Back to the wall" : "Put it back";
-  $("at").textContent = shown.includes(x) ? `${shown.indexOf(x) + 1} of ${shown.length}` : "";
-  radar();
+  if (shown.includes(x)) spot = shown.indexOf(x);
+  $("at").textContent = shown.includes(x) ? `${spot + 1} of ${shown.length}` : "";
+  marks();
+  tags();
   fit();
 };
 const fill = () => {
@@ -733,15 +750,157 @@ const fill = () => {
   facts();
   $("open").scrollTop = 0;
 };
-const radar = () => {
+const marks = () => {
+  $("td").setAttribute("aria-pressed", cur.unread);
+  $("fv").setAttribute("aria-pressed", cur.fav);
   const n = !!cur.note.trim();
   if (!n) cur.ring = false;
   $("rad").textContent = cur.ring ? "Marked for Radar" : n ? "Mark for Radar" : "Add a note to mark for Radar";
   $("rad").disabled = !n;
   $("rad").setAttribute("aria-pressed", cur.ring);
 };
+const tags = () => {
+  const x = cur;
+  $("tl").innerHTML = x.tags
+    .map((t) => `<button class="chip" type="button" aria-label="Remove the tag ${esc(t)}">${esc(t)}</button>`)
+    .join("");
+  [...$("tl").children].forEach((b, i) => {
+    b.onclick = () => retag(x.tags.filter((_, j) => j !== i));
+  });
+  $("known").innerHTML = [...count().keys()]
+    .filter((t) => !x.tags.includes(t))
+    .map((t) => `<option value="${esc(t)}">`)
+    .join("");
+};
+const retag = (list) => {
+  cur.tags = [...new Set(list)].slice(0, 20);
+  index(cur);
+  later(cur);
+  tags();
+};
+const addTag = () => {
+  const more = $("tag")
+    .value.split(",")
+    .map((t) =>
+      t
+        .replace(/\s+/g, " ")
+        .replace(/^[ #]+|[ #]+$/g, "")
+        .toLowerCase(),
+    )
+    .filter(Boolean);
+  $("tag").value = "";
+  if (more.length) retag([...cur.tags, ...more]);
+};
+$("tag").onkeydown = (e) => {
+  if ((e.key !== "Enter" && e.key !== ",") || e.isComposing) return;
+  e.preventDefault();
+  addTag();
+};
+$("tag").onblur = () => cur && addTag();
+for (const [id, name] of [
+  ["td", "unread"],
+  ["fv", "fav"],
+])
+  $(id).onclick = () => {
+    cur[name] = !cur[name];
+    pluck(cur[name] ? 9 : 4);
+    marks();
+    later(cur);
+    flush();
+  };
+
+// ---------- shelves: to read, favorites, folders and tags ----------
+const count = () => {
+  const n = new Map();
+  for (const x of items) for (const t of x.tags) n.set(t, (n.get(t) || 0) + 1);
+  return new Map([...n].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])));
+};
+let naming = false;
+const shelves = () => {
+  if (naming) return;
+  const e = $("shelves"),
+    n = count(),
+    tag = shelf[0] === "#" ? shelf.slice(1) : "",
+    chip = (k, name, much, folder) =>
+      `<button class="chip${folder ? " folder" : ""}" type="button" data-k="${esc(k)}" aria-pressed="${k === shelf}">${esc(name)}${much ? ` <small>${much}</small>` : ""}</button>`,
+    much = (k) => items.filter(on(k)).length,
+    plain = [...n.keys()].filter((t) => !pins.includes(t) && (mode === "wall" || t === tag));
+  if (tag && !pins.includes(tag) && !plain.includes(tag)) plain.unshift(tag);
+  let h = "";
+  for (const [k, name] of [
+    ["later", "To read"],
+    ["fav", "Favorites"],
+  ])
+    if (much(k) || k === shelf) h += chip(k, name, much(k));
+  for (const t of pins) h += chip("#" + t, t, n.get(t), true);
+  for (const t of plain) h += chip("#" + t, t, n.get(t));
+  if (h && mode === "wall") h = chip("", "All", items.length) + h;
+  if (tag)
+    h += `<button class="txt" type="button" data-do="pin">${pins.includes(tag) ? "Not a folder" : "Make it a folder"}</button><button class="txt" type="button" data-do="name">Rename</button>`;
+  e.hidden = !h || !/home|list|wall/.test(mode);
+  $("app").classList.toggle("shelved", !e.hidden);
+  if (e.was === h) return;
+  e.was = h;
+  e.innerHTML = h;
+};
+const narrow = (k) => {
+  flush();
+  shelf = k === shelf ? "" : k;
+  cur = null;
+  if (mode === "wall") {
+    shown = found();
+    $("wall").scrollTop = 0;
+    reach = H * 3;
+    shelves();
+    wall();
+    return;
+  }
+  to(narrowed() ? "list" : "home");
+  $("list").scrollTop = 0;
+  if (narrowed() && shown.length) pick(shown[0]);
+};
+const editTag = async (tag, change) => {
+  try {
+    await flush();
+    const got = await send("tags", { tag, ...change });
+    if (shelf === "#" + tag) shelf = "#" + got.tag;
+    rev = -1;
+    await refresh();
+  } catch (e) {
+    tell(e.message);
+  }
+};
+$("shelves").onclick = (e) => {
+  const b = e.target.closest("button"),
+    tag = shelf.slice(1);
+  if (!b) return;
+  if (b.dataset.do === "pin") return editTag(tag, { pinned: !pins.includes(tag) });
+  if (b.dataset.do !== "name") return narrow(b.dataset.k);
+  const old = $("shelves").querySelector("[aria-pressed=true]"),
+    box = document.createElement("input");
+  naming = true;
+  box.value = tag;
+  box.maxLength = 40;
+  box.setAttribute("aria-label", "New name for " + tag);
+  old.replaceWith(box);
+  box.select();
+  const end = (save) => {
+    if (!naming) return;
+    naming = false;
+    $("shelves").was = "";
+    const name = box.value.trim();
+    shelves();
+    if (save && name && name !== tag) editTag(tag, { name });
+  };
+  box.onkeydown = (v) => {
+    v.stopPropagation();
+    if (v.key === "Enter") end(true);
+    if (v.key === "Escape") end(false);
+  };
+  box.onblur = () => end(true);
+};
 const home = () => {
-  $("q").value = "";
+  $("q").value = shelf = "";
   shown = items;
   cur = null;
   to("home");
@@ -755,7 +914,7 @@ $("q").oninput = () => {
     wall();
     return;
   }
-  if (words().length) {
+  if (narrowed()) {
     if (mode !== "list") to("list");
     else rows();
     $("list").scrollTop = 0;
@@ -764,7 +923,7 @@ $("q").oninput = () => {
 };
 $("find").onsubmit = (e) => {
   e.preventDefault();
-  if (words().length && shown.length) pull(cur || shown[0]);
+  if (narrowed() && shown.length) pull(cur || shown[0]);
 };
 $("ht").onclick = () => (cur ? pull(cur) : flap());
 $("fly").onclick = () => (cur ? pull(cur) : flap());
@@ -775,7 +934,7 @@ $("home").onclick = () => {
 };
 $("mode").onclick = () => {
   if (mode === "wall") return home();
-  $("q").value = "";
+  $("q").value = shelf = "";
   shown = items;
   cur = null;
   top0 = 0;
@@ -794,15 +953,16 @@ $("snd").onclick = () => {
   }
 };
 $("note").oninput = (e) => {
-  setNote(cur, e.target.value);
+  cur.note = e.target.value;
+  index(cur);
   later(cur);
-  radar();
+  marks();
 };
 $("rad").onclick = async () => {
   const x = cur;
   x.ring = !x.ring;
   pluck(9);
-  radar();
+  marks();
   later(x);
   await flush();
 };
@@ -858,7 +1018,7 @@ $("add").onsubmit = async (e) => {
       seat(items);
     }
     if (mode === "add") {
-      $("q").value = "";
+      $("q").value = shelf = "";
       shown = items;
       if (!calm.matches) P.B = 0.9;
       pull(x);
@@ -879,7 +1039,7 @@ let rev = -1,
   writes = 0,
   wait = 1,
   poll;
-const unsent = new Map(); // links whose note or mark has not reached the server, and the timer that will send it
+const unsent = new Map(); // links whose note, marks or tags have not reached the server, and the timer that will send it
 const send = async (path, body) => {
   writes++;
   try {
@@ -895,15 +1055,16 @@ const later = (x) => {
   clearTimeout(unsent.get(x));
   unsent.set(x, setTimeout(flush, 700));
 };
+const change = (x) => ({ note: x.note, radar: x.ring && !!x.note.trim(), later: x.unread, fav: x.fav, tags: x.tags });
 const flush = async () => {
   for (const x of [...unsent.keys()]) {
     clearTimeout(unsent.get(x));
-    const { note, ring } = x;
+    const sent = JSON.stringify(change(x));
     try {
-      await send("links/" + x.id, { note, radar: ring && !!note.trim() });
-      if (x.note === note && x.ring === ring) unsent.delete(x);
+      await send("links/" + x.id, JSON.parse(sent));
+      if (JSON.stringify(change(x)) === sent) unsent.delete(x);
     } catch (e) {
-      tell("Your note is not saved yet. " + e.message, "Try again", flush);
+      tell("Your change is not saved yet. " + e.message, "Try again", flush);
     }
   }
 };
@@ -912,6 +1073,7 @@ const redraw = () => {
     cur = null;
     if (mode === "open") return to(back);
   }
+  shelves();
   if (mode === "home") say();
   if (mode === "list") rows();
   if (mode === "wall") wall();
@@ -928,7 +1090,11 @@ const refresh = async () => {
       const old = new Map(items.map((x) => [x.id, x]));
       items = got.links.map((r) => (old.has(r.id) ? update(old.get(r.id), r, unsent.has(old.get(r.id))) : make(r)));
       seat(items);
+      pins = got.pins;
+      const was = shown,
+        now = turn ? turn.x : cur;
       shown = found();
+      if (was.includes(now)) spot = was.slice(0, was.indexOf(now)).filter((x) => shown.includes(x)).length;
       rev = got.rev;
       redraw();
     } else if (mode === "home" && !cur) say();
@@ -1005,13 +1171,13 @@ $("door").onsubmit = async (e) => {
 $("bye").onclick = async () => {
   try {
     await send("logout", {});
-    items = shown = [];
+    items = shown = pins = [];
     unsent.clear();
     ready = false;
     tiles.forEach((e) => e.remove());
     tiles.clear();
     cur = feather = null;
-    $("q").value = "";
+    $("q").value = shelf = "";
     to("door");
   } catch (e) {
     tell(e.message);
@@ -1171,6 +1337,7 @@ document.fonts.ready.then(() => {
 requestAnimationFrame(loop);
 // The browser check runs without a graphics card, so it steps the animation by hand.
 self.muninn = {
+  shown: () => shown.map((x) => x.id),
   frames: (n) => {
     for (let i = 0; i < n; i++) step(prev + 16);
     paint();

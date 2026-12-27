@@ -100,6 +100,117 @@ textarea::placeholder {
 #find input:focus {
   border-bottom-width: 5px;
 }
+#shelves {
+  position: absolute;
+  left: 64px;
+  top: 146px;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: min(640px, 48cqw);
+  height: 52px;
+  padding: 0 28px 0 0;
+  overflow: auto hidden;
+  pointer-events: auto;
+  scrollbar-width: none;
+  touch-action: pan-x;
+  mask-image: linear-gradient(90deg, #000 calc(100% - 28px), transparent);
+}
+#shelves > * {
+  flex: none;
+}
+#shelves .txt {
+  margin-left: 10px;
+}
+#shelves input {
+  width: 9em;
+  height: 38px;
+  border-bottom: 2px solid var(--i);
+  outline: 0;
+}
+.chip {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 7px;
+  min-height: 38px;
+  padding: 6px 15px;
+  border-radius: 99px;
+  box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--i) 30%, transparent);
+  font-size: 16px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.chip small {
+  font-size: 13px;
+}
+.chip:hover {
+  box-shadow: inset 0 0 0 2px var(--i);
+}
+.chip.folder {
+  font-stretch: 121%;
+  font-weight: 750;
+  letter-spacing: -0.02em;
+  border-radius: 9px;
+}
+.chip[aria-pressed="true"],
+.line[aria-pressed="true"] {
+  background: var(--i);
+  color: var(--g);
+}
+.shelved #hero {
+  top: 204px;
+}
+.shelved #list {
+  top: 204px;
+}
+.shelved.walled #shelves {
+  top: 74px;
+  left: 0;
+  width: 100%;
+  padding: 0 64px;
+  mask-image: linear-gradient(90deg, transparent, #000 64px calc(100% - 64px), transparent);
+}
+.shelved.walled::before {
+  height: 130px;
+}
+.shelved #wall {
+  top: 130px;
+}
+.tags {
+  width: min(100%, 600px);
+}
+.tags label {
+  display: block;
+  font-weight: 600;
+}
+.tags > div,
+#tl {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+#tl:empty {
+  display: none;
+}
+.tags > div {
+  padding: 6px 0 8px;
+  border-bottom: 2px solid var(--i);
+}
+.tags > div:has(input:focus) {
+  border-bottom-width: 5px;
+}
+#tag {
+  flex: 1 1 7em;
+  height: 38px;
+  outline: 0;
+}
+#tl .chip::after {
+  content: "\00d7" / "";
+  font-size: 19px;
+  line-height: 1;
+}
 #hero {
   position: absolute;
   left: 64px;
@@ -132,6 +243,7 @@ textarea::placeholder {
   touch-action: pan-y;
   padding: 84px 64px 44px;
   scrollbar-width: none;
+  mask-image: linear-gradient(transparent 56px, #000 84px); /* what scrolls up fades out before it reaches the logo */
 }
 .page > div {
   pointer-events: auto;
@@ -577,6 +689,7 @@ mark {
   }
   .page {
     padding: 62px 20px 24px;
+    mask-image: linear-gradient(transparent 50px, #000 62px);
   }
   .page > div {
     width: 100%;
@@ -625,6 +738,30 @@ mark {
     top: 62px;
     left: 20px;
     width: calc(100% - 40px);
+  }
+  #shelves {
+    left: 0;
+    top: 116px;
+    width: 100%;
+    padding: 0 20px;
+    mask-image: linear-gradient(90deg, transparent, #000 20px calc(100% - 20px), transparent);
+  }
+  .shelved #hero {
+    top: 51cqh;
+  }
+  .shelved #list {
+    top: calc(168px + 21cqh);
+  }
+  .shelved.walled #shelves {
+    top: 114px;
+    padding: 0 20px;
+    mask-image: linear-gradient(90deg, transparent, #000 20px calc(100% - 20px), transparent);
+  }
+  .shelved.walled::before {
+    height: 170px;
+  }
+  .shelved #wall {
+    top: 170px;
   }
   #none {
     padding: 30px 20px;

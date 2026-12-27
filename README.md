@@ -30,6 +30,16 @@ last ten minutes. It cannot read the library.
 The answer comes at once, `{"link": {...}, "already": false}`, and the page is read afterwards. Saving the same page
 twice never makes a second copy. A new note is added to the old one.
 
+## Tags, folders, to read and favorites
+
+A link can have tags, and can be marked as still to read or as a favorite. A link that is not marked to read counts as read.
+A row under the search box narrows the library to one of them. A folder is a tag with a place of its own in that row, so a
+link can be in several. Renaming a tag to one that exists joins the two.
+
+They can be typed in the note, on the phone too: `#sales` becomes a tag, `#later` marks the link to read and `#fav` makes
+it a favorite. Those at the end leave the note. In a request, `tags` is a list that adds to the tags the link has, and `later`
+and `fav` are true or false. Search finds tags as well.
+
 ## The browser extension
 
     python3 extension/pack.py        # writes dist/muninn-extension/ and a zip of it

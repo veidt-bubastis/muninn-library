@@ -6,6 +6,7 @@ import json
 import os
 import plistlib
 import struct
+import sqlite3
 import tempfile
 import threading
 import types
@@ -191,6 +192,61 @@ class App(Running):
         self.assertFalse(self.save("https://a.com/1")["already"])
         self.assertEqual(len(self.settled()), 1)
         self.assertEqual(self.call("/api/links/999", {"note": "x"})[0], 404)
+
+    def test_to_read_favorite_and_tags(self):
+        link = self.save("https://a.com/1", tags=["#Go to  Market", "go to market", " ", "a,b"], later=True)["link"]
+        self.assertEqual((link["later"], link["fav"], link["tags"]), (True, False, ["go to market", "a b"]))
+        at = f"/api/links/{link['id']}"
+        link = self.call(at, {"later": False, "fav": True})[1]["link"]
+        self.assertEqual((link["later"], link["fav"], link["tags"]), (False, True, ["go to market", "a b"]))
+        self.assertEqual(self.call(at, {"tags": []})[1]["link"]["tags"], [])
+        for bad in ({"later": 1}, {"fav": "yes"}, {"tags": "x"}, {"tags": [1]}):
+            self.assertEqual(self.call(at, bad)[0], 400, bad)
+
+    def test_hashtags_in_a_note_become_tags_and_marks(self):
+        for n, (note, want) in enumerate({
+            "great opener #sales #later": ("great opener", True, False, ["sales"]),
+            "#Fav, #négociation": ("", False, True, ["négociation"]),
+            "why #sales calls fail": ("why #sales calls fail", False, False, ["sales"]),
+            "we are #1 in C# and a.com/#top": ("we are #1 in C# and a.com/#top", False, False, []),
+        }.items()):
+            link = self.save(f"https://a.com/{n}", note=note)["link"]
+            self.assertEqual((link["note"], link["later"], link["fav"], link["tags"]), want, note)
+        # the phone sends the note in a second step, and an ordinary one takes nothing away
+        link = self.call("/api/links", {"url": "https://a.com/0", "note": "read twice #calls"}, token=self.token)[1]["link"]
+        self.assertEqual((link["note"], link["later"], link["tags"]), ("great opener\nread twice", True, ["sales", "calls"]))
+        # the extension can say that it has been read
+        self.assertFalse(self.call("/api/links", {"url": "https://a.com/0", "later": False}, token=self.token)[1]["link"]["later"])
+
+    def test_a_tag_can_be_pinned_and_renamed_everywhere(self):
+        for n, tags in enumerate((["sale"], ["sales", "sale"], ["other"])):
+            self.save(f"https://a.com/{n}", tags=tags)
+        self.assertEqual(self.call("/api/tags", {"tag": "sale", "pinned": True})[1]["pins"], ["sale"])
+        self.assertEqual(self.call("/api/tags", {"tag": "sale", "name": "Sales"})[1], {"tag": "sales", "pins": ["sales"]})
+        got = self.call("/api/links")[1]
+        self.assertEqual((sorted(x["tags"] for x in got["links"]), got["pins"]), ([["other"], ["sales"], ["sales"]], ["sales"]))
+        self.assertEqual(self.call("/api/tags", {"tag": "sales", "pinned": False})[1]["pins"], [])
+        self.assertEqual(self.call("/api/tags", {"tag": "sales", "name": " "})[0], 400)
+        self.assertEqual(self.call("/api/tags", {"tag": "sales"}, token=self.token)[0], 401)
+
+    def test_a_library_from_the_first_version_keeps_its_links(self):
+        old, server.DATA = server.DATA, Path(tempfile.mkdtemp())
+        try:
+            c = sqlite3.connect(server.DATA / "muninn.db")
+            c.execute("""CREATE TABLE links(id INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT NOT NULL, url TEXT NOT NULL,
+                title TEXT NOT NULL DEFAULT '', descr TEXT NOT NULL DEFAULT '', note TEXT NOT NULL DEFAULT '', via TEXT NOT NULL DEFAULT '',
+                radar INTEGER NOT NULL DEFAULT 0, image TEXT NOT NULL DEFAULT '', ratio REAL NOT NULL DEFAULT 0,
+                status TEXT NOT NULL DEFAULT 'pending', tries INTEGER NOT NULL DEFAULT 0, added REAL NOT NULL, removed REAL)""")
+            c.execute("INSERT INTO links(key,url,note,status,added) VALUES('a.com/','https://a.com/','kept #as is','read',5)")
+            c.commit()
+            c.close()
+            for _ in range(2):
+                c = server.db()
+                [link] = server.all_links(c)
+                c.close()
+                self.assertEqual((link["note"], link["status"], link["later"], link["fav"], link["tags"]), ("kept #as is", "read", False, False, []))
+        finally:
+            server.DATA = old
 
     def test_an_unchanged_library_answers_short(self):
         rev = self.call("/api/links")[1]["rev"]

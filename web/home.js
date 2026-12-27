@@ -1,6 +1,6 @@
 // The front page: the same raven as the library, posed by how far the page is scrolled.
 import { FE, FT, rgb, stage, hash } from "./raven.js";
-import { HOME, PAL, FEATHERS, fold, setNote } from "./library.js";
+import { HOME, PAL, FEATHERS, fold, index } from "./library.js";
 
 // The link for choosing a password is made for the library, wherever it was sent to.
 if (/^#setup=/.test(location.hash)) location.replace("app" + location.hash);
@@ -11,8 +11,8 @@ const $ = (i) => document.getElementById(i),
 
 // ---------- the example links: real pages, made-up notes ----------
 const link = (url, title, note, from) => {
-  const x = { url, title, desc: "", from, host: new URL(url).hostname.replace(/^www\./, "") };
-  setNote(x, note);
+  const x = { url, title, desc: "", note, tags: [], from, host: new URL(url).hostname.replace(/^www\./, "") };
+  index(x);
   return Object.assign(x, look(url));
 };
 const look = (url) => ({

@@ -140,12 +140,16 @@ input:not([type="checkbox"]):focus {
 #kf input + label {
   margin-top: 18px;
 }
+.cks {
+  display: flex;
+  gap: 22px;
+  margin-top: 10px;
+}
 .ck {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
   min-height: 44px;
-  margin-top: 10px;
 }
 .ck input {
   appearance: none;
