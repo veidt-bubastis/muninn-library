@@ -193,19 +193,19 @@ const attach = async (url) => {
     await until("the popup closes itself", async () => p.closed());
     await until(
       "note and Radar mark arrive",
-      async () => (([x] = await links()), x.note === "remember this one" && x.radar && x.later && !x.fav),
+      async () => (([x] = await links()), x.note === "remember this one" && x.radar && x.reading === "later" && !x.fav),
     );
 
     // ---- the same page again, and closing without pressing Done
     p = await popup();
     await head(p, "Kept before");
-    assert.ok(await p.eval("document.getElementById('cl').checked"), "it says that this one is to read");
-    await p.click("#cl");
+    assert.ok(await p.eval("document.getElementById('cl').getAttribute('aria-pressed') === 'true'"), "it says that this one is to read");
+    await p.click("#cx");
     await p.type("and this too");
     await p.close().catch(() => {});
     await until(
       "a closed popup keeps the note",
-      async () => (([x] = await links()), x.note === "remember this one\nand this too" && !x.later),
+      async () => (([x] = await links()), x.note === "remember this one\nand this too" && x.reading === "read"),
     );
 
     // ---- undo

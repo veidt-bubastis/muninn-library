@@ -65,7 +65,8 @@ class Bad(Exception):
 
 # Columns that came after the first version. A library made before them gets them when the server starts.
 ADDED = {
-    "later": "INTEGER NOT NULL DEFAULT 0",  # still to read
+    "reading": "TEXT NOT NULL DEFAULT ''",  # later, read, or nothing said
+    "read_at": "REAL",
     "fav": "INTEGER NOT NULL DEFAULT 0",
     "tags": "TEXT NOT NULL DEFAULT ''",  # one on each line
 }
@@ -608,7 +609,7 @@ class Reader(threading.Thread):
 def present(r):
     return {"id": r["id"], "url": r["url"], "host": host_of(r["url"]), "title": r["title"], "desc": r["descr"], "note": r["note"],
             "via": r["via"], "radar": bool(r["radar"]), "image": r["image"], "ratio": r["ratio"], "status": r["status"],
-            "later": bool(r["later"]), "fav": bool(r["fav"]), "tags": r["tags"].split("\n") if r["tags"] else [],
+            "reading": r["reading"], "read_at": r["read_at"], "fav": bool(r["fav"]), "tags": r["tags"].split("\n") if r["tags"] else [],
             "added": int(r["added"])}
 
 
@@ -640,16 +641,20 @@ def clean_tags(value):
 
 
 def split_note(note):
-    """What is typed on the phone or in the browser: #words are tags, #later and #fav are marks. Those at the end leave the note."""
+    """What is typed on the phone or in the browser: #words are tags, and #later, #read and #fav are marks. Those at the end leave the note."""
     word = r"#(?=[\w-]*[^\W\d_])[\w-]+"
     tags = [t[1:].lower() for t in re.findall(rf"(?<!\S){word}", note)]
     rest = re.sub(rf"(?:(?:^|\s+){word}[.,;]?)+\s*$", "", note).strip()
-    return rest, "later" in tags, "fav" in tags, clean_tags([t for t in tags if t not in ("later", "fav")])
+    reading = "read" if "read" in tags else "later" if "later" in tags else None
+    return rest, reading, "fav" in tags or None, clean_tags([t for t in tags if t not in ("later", "read", "fav")])
 
 
-def pins(c):
-    """The tags that have a place of their own in the library, like folders."""
-    return [t for t in meta(c, "pins").split("\n") if t]
+def set_reading(c, link_id, value):
+    """later, read or nothing. The day it was read stays when the same thing is said again."""
+    if value not in ("", "later", "read"):
+        raise Bad("expected later, read or nothing")
+    c.execute("UPDATE links SET reading=?, read_at=CASE WHEN ?='read' THEN ? END WHERE id=? AND reading<>?",
+              (value, value, time.time(), link_id, value))
 
 
 def flag(body, name, now):
@@ -662,8 +667,8 @@ def flag(body, name, now):
 def save_link(c, body, via):
     """Save first, read the page later. Saving the same page again never makes a second copy."""
     url = clean_url(first_url(body.get("url") or body.get("text")))
-    note, later, fav, tags = split_note(text(body.get("note"), 2000))
-    marks = {"later": later or body.get("later"), "fav": fav or body.get("fav")}
+    note, reading, fav, tags = split_note(text(body.get("note"), 2000))
+    reading, fav = reading or body.get("reading"), fav or body.get("fav")
     radar = body.get("radar") is True
     tags = clean_tags(body.get("tags") or []) + tags
     with LOCK:
@@ -675,16 +680,18 @@ def save_link(c, body, via):
                 c.execute("UPDATE links SET note=? WHERE id=?", (note[:2000], row["id"]))
             link_id = row["id"]
         elif row:  # removed before: it comes back as new
-            c.execute("UPDATE links SET removed=NULL, added=?, note=?, via=?, radar=0, later=0, status='pending', tries=0 WHERE id=?",
+            c.execute("UPDATE links SET removed=NULL, added=?, note=?, via=?, radar=0, reading='', read_at=NULL, status='pending', tries=0 WHERE id=?",
                       (time.time(), note or row["note"], via, row["id"]))
             link_id = row["id"]
         else:
             link_id = c.execute("INSERT INTO links(key,url,title,descr,note,via,added) VALUES(?,?,?,?,?,?,?)",
                                 (canonical(url), url, squash(text(body.get("title"), 300), 300), squash(text(body.get("desc"), 600), 600),
                                  note, via, time.time())).lastrowid
-        for name, on in marks.items():
-            if isinstance(on, bool):  # left out: the mark stays as it was
-                c.execute(f"UPDATE links SET {name}=? WHERE id=?", (int(on), link_id))
+        # a mark that is left out stays as it was
+        if reading in ("", "later", "read"):
+            set_reading(c, link_id, reading)
+        if isinstance(fav, bool):
+            c.execute("UPDATE links SET fav=? WHERE id=?", (int(fav), link_id))
         if tags:
             c.execute("UPDATE links SET tags=? WHERE id=?", ("\n".join(clean_tags(present(get_link(c, link_id))["tags"] + tags)), link_id))
         if radar:  # Radar needs a note, so the mark only stays with one
@@ -704,43 +711,35 @@ def edit_link(c, link_id, body):
     with LOCK:
         row = get_link(c, link_id)
         note = text(body["note"], 2000) if "note" in body else row["note"]
-        radar, later, fav = (flag(body, k, row[k]) for k in ("radar", "later", "fav"))
+        radar, fav = flag(body, "radar", row["radar"]), flag(body, "fav", row["fav"])
         tags = "\n".join(clean_tags(body["tags"])) if "tags" in body else row["tags"]
         if radar and not note:
             if body.get("radar"):
                 raise Bad("Radar needs a note. Write why it is worth reading.")
             radar = False  # the note was cleared, so the mark goes with it
-        c.execute("UPDATE links SET note=?, radar=?, later=?, fav=?, tags=? WHERE id=?",
-                  (note, int(radar), int(later), int(fav), tags, link_id))
+        c.execute("UPDATE links SET note=?, radar=?, fav=?, tags=? WHERE id=?",
+                  (note, int(radar), int(fav), tags, link_id))
+        set_reading(c, link_id, body.get("reading", row["reading"]))
         bump(c)
         c.commit()
     return present(get_link(c, link_id))
 
 
 def edit_tag(c, body):
-    """Rename a tag everywhere, or pin it. A new name that is already in use joins the two."""
+    """Rename a tag everywhere, or take it off every link. A new name that is already in use joins the two."""
     with LOCK:
         name = (clean_tags([body.get("tag")]) or [""])[0]
-        new = (clean_tags([body.get("name", name)]) or [""])[0]
-        if not name or not new:
+        new = "" if body.get("remove") is True else (clean_tags([body.get("name")]) or [""])[0]
+        if not name or not (new or body.get("remove") is True):
             raise Bad("Give the tag a name.")
-        was = pins(c)
-        pinned = flag(body, "pinned", name in was)
-        if new != name:
-            for r in c.execute("SELECT id, tags FROM links WHERE tags<>''").fetchall():
-                tags = r["tags"].split("\n")
-                if name in tags:
-                    tags = clean_tags([new if t == name else t for t in tags])
-                    c.execute("UPDATE links SET tags=? WHERE id=?", ("\n".join(tags), r["id"]))
-        now = list(dict.fromkeys(new if t == name else t for t in was))
-        if pinned and new not in now:
-            now.append(new)
-        elif not pinned:
-            now = [t for t in now if t != new]
-        set_meta(c, "pins", "\n".join(now))
+        for r in c.execute("SELECT id, tags FROM links WHERE tags<>''").fetchall():
+            tags = r["tags"].split("\n")
+            if name in tags:
+                c.execute("UPDATE links SET tags=? WHERE id=?",
+                          ("\n".join(clean_tags([new if t == name else t for t in tags])), r["id"]))
         bump(c)
         c.commit()
-    return {"tag": new, "pins": now}
+    return {"tag": new}
 
 
 def set_removed(c, link_id, gone):
@@ -857,7 +856,7 @@ class Handler(BaseHTTPRequestHandler):
             rev = int(meta(c, "rev", "0"))
             if parse_qs(urlsplit(self.path).query).get("rev") == [str(rev)]:
                 return self.send(200, {"rev": rev, "same": True, "radar": RADAR})
-            return self.send(200, {"rev": rev, "links": all_links(c), "pins": pins(c), "radar": RADAR})
+            return self.send(200, {"rev": rev, "links": all_links(c), "radar": RADAR})
         if path == "/api/tokens":
             self.who(c)
             self.need_library()

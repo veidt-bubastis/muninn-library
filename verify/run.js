@@ -176,60 +176,98 @@ const until = async (what, check) => {
     await until("back to the wall, not out of the app", async () => d.isVisible("#wall"));
     assert.equal(await d.evaluate(() => document.getElementById("wall").scrollTop), kept);
 
-    // ---- shelves: to read, favorites, tags and folders
-    const shelf = (name) => d.click(`#shelves button:text-matches("^${name}")`),
-      kept_ = (check) => d.evaluate(async (check) => eval(check)(await (await fetch("api/links")).json()), check + "");
+    // ---- the wall: one tag, and several links at once
+    const kept_ = (check) => d.evaluate(async (check) => eval(check)(await (await fetch("api/links")).json()), check + ""),
+      shelf = (name) => d.click(`#shelves button:text-matches("^${name}")`);
     await shelf("sales");
     assert.equal((await d.$$(".t:not(.gone)")).length, 10);
-    await d.waitForTimeout(900);
-    await d.shot("9-wall-tag");
-    await shelf("Make it a folder");
-    await until("a folder", async () => d.isVisible("#shelves .folder"));
-    await shelf("Rename");
-    await d.fill("#shelves input", "Selling");
-    await d.press("#shelves input", "Enter");
-    await until("renamed everywhere", () =>
-      kept_((l) => l.pins[0] === "selling" && l.links.filter((x) => x.tags.includes("selling")).length === 10),
+    await d.click("#sel");
+    for (const i of [0, 1, 2]) await d.click(`.t:not(.gone) >> nth=${i}`);
+    assert.equal(await d.text("#bn"), "3 selected");
+    await d.click("#bb [data-do=read]");
+    await d.click("#bb [data-do=tag]");
+    await d.fill("#bt", "Calls");
+    await d.press("#bt", "Enter");
+    await until("all three marked and tagged", () =>
+      kept_(
+        (l) =>
+          l.links.filter((x) => x.reading === "read" && x.read_at && x.tags.includes("calls") && x.tags.includes("sales")).length === 3,
+      ),
     );
-    await until("still on it", async () => /^selling 10/.test(await d.text("#shelves [aria-pressed=true]")));
-    await d.click("#home");
-    await shelf("To read");
-    await until("only what is to read", async () => /^7 links/.test(await d.text("#list h2")));
-    await d.run(60);
-    await d.shot("10-to-read");
-    await d.click("#list button >> nth=2");
+    await d.waitForTimeout(600);
+    await d.shot("9-select");
+    await d.click("#bb [data-do=rm]");
+    await until("removed together", async () => /^3 links removed/.test(await d.text("#said")));
+    await d.click("#act");
+    await until("and back together", () => kept_((l) => l.links.length === 73));
+    assert.ok(!(await d.isVisible("#bar")));
+
+    // ---- the Tags page: rename, join, remove, and into one
+    await d.click("#nt");
+    assert.equal(await d.text(".tt b"), "sales");
+    await d.click(`.tt:has(b:text-is("calls")) .ed`);
+    await d.fill("#tn", "Selling");
+    await d.press("#tn", "Enter");
+    await until("renamed", async () => (await d.$$(`.tt b:text-is("selling")`)).length === 1);
+    await d.click(`.tt:has(b:text-is("sales")) .ed`);
+    await d.fill("#tn", "selling");
+    await d.press("#tn", "Enter");
+    await until("joined", () => kept_((l) => l.links.filter((x) => x.tags.join().includes("selling")).length === 10));
+    await until("shown joined", async () => (await d.$$(".tt")).length === 3);
+    await d.shot("10-tags");
+    await d.click(`.tt:has(b:text-is("No tag yet")) .all`);
+    await until("links without a tag", async () => /^No tag yet/.test(await d.text("#shelves [aria-pressed=true]")));
+    await d.goBack();
+    await until("back to the tags", async () => d.isVisible("#tags"));
+
+    // ---- reading: tick off, and walk through
+    await d.click("#nr");
+    assert.deepEqual(await d.$$eval("#rt span", (e) => e.map((x) => x.textContent)), ["6", "3"]);
+    await d.click("#rl .ck >> nth=0");
+    assert.deepEqual(await d.$$eval("#rt span", (e) => e.map((x) => x.textContent)), ["5", "4"]);
+    await d.shot("11-reading");
+    await until("the row leaves", async () => (await d.$$("#rl li")).length === 5);
+    await d.click("#rl .go >> nth=2");
     await d.waitForSelector("#open:not([hidden])");
-    assert.equal(await d.text("#at"), "3 of 7");
-    const third = await d.text("#ot");
-    await d.click("#td");
+    assert.equal(await d.text("#at"), "3 of 5");
+    const third = await d.text("#ot"),
+      fourth = await d.evaluate(() => muninn.shown()[3]);
+    await d.click("#rd");
     await d.click("#fv");
     await d.fill("#tag", "#Long  reads");
     await d.press("#tag", "Enter");
     await d.run();
-    await d.shot("11-tags");
+    await d.shot("12-link");
     await until("marks and tags kept", () =>
-      kept_((l) => l.links.some((x) => !x.later && x.fav && x.tags.includes("design") && x.tags.includes("long reads"))),
+      kept_((l) => l.links.some((x) => x.reading === "read" && x.fav && x.tags.includes("design") && x.tags.includes("long reads"))),
     );
     await d.click("#tl button >> nth=0");
-    await until("a tag taken off", () =>
-      kept_((l) => l.links.some((x) => x.fav && !x.tags.includes("design") && x.tags.includes("long reads"))),
-    );
-    await d.click("#nx");
-    await d.run();
-    assert.equal(await d.text("#at"), "4 of 7", "the list stays as it was while it is walked through");
-    assert.notEqual(await d.text("#ot"), third);
-    const fifth = await d.evaluate(() => muninn.shown()[4]);
-    await d.click("#td");
-    await until("that one is read too", () => kept_((l) => l.links.filter((x) => x.later).length === 5));
+    await until("a tag taken off", () => kept_((l) => l.links.some((x) => x.fav && x.tags.includes("long reads") && x.tags.length === 1)));
     await d.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
-    await until("the list is made again", async () => (await d.evaluate(() => muninn.shown().length)) === 5);
+    await until("the list is made again", async () => (await d.evaluate(() => muninn.shown().length)) === 4);
     await d.click("#nx");
     await d.run();
-    assert.equal(await d.text("#at"), "3 of 5", "the next one took its place");
-    assert.equal(await d.evaluate(() => muninn.shown()[2]), fifth);
+    assert.equal(await d.text("#at"), "3 of 4", "the next one took its place");
+    assert.equal(await d.evaluate(() => muninn.shown()[2]), fourth);
+    assert.notEqual(await d.text("#ot"), third);
+    await d.click("#bk");
+    assert.ok(await d.isVisible("#reading"));
+
+    // ---- back from a page that was waiting to be read
+    await d.evaluate(() => document.querySelector("#rl a").addEventListener("click", (e) => e.preventDefault()));
+    await d.click("#rl a >> nth=0");
+    await d.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    await until("asked", async () => /Finished reading/.test(await d.text("#said")));
+    await d.click("#act");
+    await until("one less to read", async () => (await d.$$("#rl li")).length === 3);
     await d.click("#home");
+    await shelf("Favorites");
+    await until("only favorites", async () => /^1 link/.test(await d.text("#list h2")));
+    await shelf("Favorites");
     await d.fill("#q", "#long");
     await until("found by tag", async () => (await d.$$("#list button")).length === 1);
+    await d.run(60);
+    await d.shot("13-list");
     await d.fill("#q", "");
     await until("home again", async () => d.isVisible("#hero"));
 
@@ -272,18 +310,24 @@ const until = async (what, check) => {
     await until("signed in", async () => /^73 links/.test(await m.text("#hl")));
     await m.run();
     await m.shot("2-home");
-    await m.tap("#shelves button >> nth=0");
-    await m.run(60);
-    await m.shot("2-to-read");
+    for (const [id, name] of [
+      ["#nr", "2-reading"],
+      ["#nt", "2-tags"],
+    ]) {
+      await m.tap(id);
+      await m.waitForTimeout(300);
+      await m.run(60);
+      assert.ok(await m.evaluate(() => document.documentElement.scrollWidth <= innerWidth), id + " fits the phone");
+      await m.shot(name);
+    }
     await m.tap("#home");
     await m.tap("#mode");
     await m.waitForTimeout(1500);
     await m.shot("3-wall");
-    await m.tap(`#shelves button:text-matches("^selling")`);
-    await m.waitForTimeout(900);
-    await m.shot("3-wall-folder");
-    await m.tap("#shelves button >> nth=0");
-    await m.waitForTimeout(300);
+    await m.tap("#sel");
+    await m.tap(".t >> nth=0");
+    await m.shot("3-select");
+    await m.tap("#bx");
     await m.$$eval(".t", (t) => t[3].click());
     await m.waitForSelector("#open:not([hidden])");
     await m.run();

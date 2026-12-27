@@ -114,7 +114,7 @@ label {
   font-weight: 600;
 }
 textarea,
-input:not([type="checkbox"]) {
+input {
   display: block;
   width: 100%;
   margin-top: 6px;
@@ -134,7 +134,7 @@ textarea {
   line-height: 1.16;
 }
 textarea:focus,
-input:not([type="checkbox"]):focus {
+input:focus {
   border-bottom-width: 5px;
 }
 #kf input + label {
@@ -142,28 +142,25 @@ input:not([type="checkbox"]):focus {
 }
 .cks {
   display: flex;
-  gap: 22px;
-  margin-top: 10px;
+  gap: 6px;
+  margin-top: 14px;
 }
-.ck {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-height: 44px;
+.mk {
+  min-height: 40px;
+  padding: 0 13px;
+  border-radius: 99px;
+  box-shadow: inset 0 0 0 2px var(--i);
+  font-size: 15px;
+  font-weight: 650;
+  white-space: nowrap;
 }
-.ck input {
-  appearance: none;
-  flex: none;
-  width: 26px;
-  height: 26px;
-  border: 2px solid var(--i);
-  border-radius: 50%;
+.mk[aria-pressed="true"] {
+  background: var(--i);
+  color: var(--g);
 }
-.ck input:checked {
-  border-width: 8px;
-}
-.ck:has(:disabled) {
-  opacity: 0.74;
+.mk:disabled {
+  opacity: 0.6;
+  cursor: default;
 }
 .acts {
   display: flex;
@@ -245,7 +242,7 @@ input:not([type="checkbox"]):focus {
   width: min(100%, 520px);
   margin-top: 8px;
 }
-.tab input:not([type="checkbox"]) {
+.tab input {
   height: 58px;
   font-size: 24px;
 }

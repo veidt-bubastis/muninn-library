@@ -25,7 +25,7 @@ export const brief = (s) => (s.length > 120 ? s.slice(0, 118).replace(/\s\S*$/, 
 const site = (h) =>
   h === "instagram.com" ? "Instagram" : h === "x.com" ? "X" : h === "linkedin.com" || h.endsWith(".linkedin.com") ? "LinkedIn" : h;
 
-const dayOf = (added) => {
+export const dayOf = (added) => {
   const d = new Date(added * 1000),
     now = new Date(),
     days = Math.round(
@@ -66,7 +66,8 @@ export const update = (x, r, mine) => {
     pat: Math.floor(hash(r.url + "p") * 4),
     pal: PAL[(r.id * 4 + 3) % PAL.length],
   });
-  if (!mine) Object.assign(x, { note: r.note, ring: r.radar, unread: !!r.later, fav: !!r.fav, tags: r.tags || [] });
+  if (!mine)
+    Object.assign(x, { note: r.note, ring: r.radar, reading: r.reading || "", readAt: r.read_at, fav: !!r.fav, tags: r.tags || [] });
   index(x);
   return x;
 };

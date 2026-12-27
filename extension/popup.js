@@ -97,20 +97,35 @@ const keepPage = async () => {
   // from here on, whatever is typed is safe even if the popup closes
   const port = chrome.runtime.connect(),
     marks = {}, // only the ones that were pressed, so the others stay as they are in the library
-    draft = () => ({ url: front.url, note: $("cn").value.trim(), radar: $("cr").checked, ...marks });
+    is = (id) => $(id).getAttribute("aria-pressed") === "true",
+    press = (id, yes) => $(id).setAttribute("aria-pressed", yes),
+    draft = () => ({ url: front.url, note: $("cn").value.trim(), radar: is("cr"), ...marks }),
+    tell = () => port.postMessage(draft());
   let got;
-  $("cn").oninput = $("cr").onchange = () => {
+  $("cn").oninput = () => {
     $("cr").disabled = !$("cn").value.trim();
-    if ($("cr").disabled) $("cr").checked = false;
-    port.postMessage(draft());
+    if ($("cr").disabled) press("cr", false);
+    tell();
   };
-  for (const [id, name] of [
+  $("cr").onclick = () => {
+    press("cr", !is("cr"));
+    tell();
+  };
+  $("cs").onclick = () => {
+    press("cs", (marks.fav = !is("cs")));
+    tell();
+  };
+  const reading = (k) => {
+    press("cl", k === "later");
+    press("cx", k === "read");
+  };
+  for (const [id, k] of [
     ["cl", "later"],
-    ["cs", "fav"],
+    ["cx", "read"],
   ])
-    $(id).onchange = () => {
-      marks[name] = $(id).checked;
-      port.postMessage(draft());
+    $(id).onclick = () => {
+      reading((marks.reading = is(id) ? "" : k));
+      tell();
     };
   $("cn").onkeydown = (e) => {
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
@@ -133,11 +148,11 @@ const keepPage = async () => {
     return show("Not kept", page.title, e.message);
   }
   gather = true;
-  $("cw").hidden = !got.radar;
+  $("cr").hidden = !got.radar;
   if (got.waiting) return show("Caught", page.title, "Muninn cannot be reached now. This will be sent as soon as it can.");
   x = make(got.link);
-  if (!("later" in marks)) $("cl").checked = x.unread;
-  if (!("fav" in marks)) $("cs").checked = x.fav;
+  if (!("reading" in marks)) reading(x.reading);
+  if (!("fav" in marks)) press("cs", x.fav);
   if (got.already) {
     $("cf").querySelector("label").textContent = x.note ? "Add to your note" : "Why keep it?";
     return show("Kept before", x.name, `${x.src}, saved ${x.day}`);

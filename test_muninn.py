@@ -193,41 +193,46 @@ class App(Running):
         self.assertEqual(len(self.settled()), 1)
         self.assertEqual(self.call("/api/links/999", {"note": "x"})[0], 404)
 
-    def test_to_read_favorite_and_tags(self):
-        link = self.save("https://a.com/1", tags=["#Go to  Market", "go to market", " ", "a,b"], later=True)["link"]
-        self.assertEqual((link["later"], link["fav"], link["tags"]), (True, False, ["go to market", "a b"]))
+    def test_reading_favorite_and_tags(self):
+        link = self.save("https://a.com/1", tags=["#Go to  Market", "go to market", " ", "a,b"], reading="later")["link"]
+        self.assertEqual((link["reading"], link["fav"], link["tags"]), ("later", False, ["go to market", "a b"]))
         at = f"/api/links/{link['id']}"
-        link = self.call(at, {"later": False, "fav": True})[1]["link"]
-        self.assertEqual((link["later"], link["fav"], link["tags"]), (False, True, ["go to market", "a b"]))
+        link = self.call(at, {"reading": "read", "fav": True})[1]["link"]
+        self.assertEqual((link["reading"], link["fav"], link["tags"]), ("read", True, ["go to market", "a b"]))
+        self.assertGreater(link["read_at"], 0)
+        self.assertEqual(self.call(at, {"reading": "read", "note": "x"})[1]["link"]["read_at"], link["read_at"])
+        self.assertIsNone(self.call(at, {"reading": ""})[1]["link"]["read_at"])
         self.assertEqual(self.call(at, {"tags": []})[1]["link"]["tags"], [])
-        for bad in ({"later": 1}, {"fav": "yes"}, {"tags": "x"}, {"tags": [1]}):
+        for bad in ({"reading": "soon"}, {"reading": True}, {"fav": "yes"}, {"tags": "x"}, {"tags": [1]}):
             self.assertEqual(self.call(at, bad)[0], 400, bad)
 
     def test_hashtags_in_a_note_become_tags_and_marks(self):
         for n, (note, want) in enumerate({
-            "great opener #sales #later": ("great opener", True, False, ["sales"]),
-            "#Fav, #négociation": ("", False, True, ["négociation"]),
-            "why #sales calls fail": ("why #sales calls fail", False, False, ["sales"]),
-            "we are #1 in C# and a.com/#top": ("we are #1 in C# and a.com/#top", False, False, []),
+            "great opener #sales #later": ("great opener", "later", False, ["sales"]),
+            "#Fav, #négociation": ("", "", True, ["négociation"]),
+            "twice already #read": ("twice already", "read", False, []),
+            "why #sales calls fail": ("why #sales calls fail", "", False, ["sales"]),
+            "we are #1 in C# and a.com/#top": ("we are #1 in C# and a.com/#top", "", False, []),
         }.items()):
             link = self.save(f"https://a.com/{n}", note=note)["link"]
-            self.assertEqual((link["note"], link["later"], link["fav"], link["tags"]), want, note)
+            self.assertEqual((link["note"], link["reading"], link["fav"], link["tags"]), want, note)
         # the phone sends the note in a second step, and an ordinary one takes nothing away
         link = self.call("/api/links", {"url": "https://a.com/0", "note": "read twice #calls"}, token=self.token)[1]["link"]
-        self.assertEqual((link["note"], link["later"], link["tags"]), ("great opener\nread twice", True, ["sales", "calls"]))
+        self.assertEqual((link["note"], link["reading"], link["tags"]), ("great opener\nread twice", "later", ["sales", "calls"]))
         # the extension can say that it has been read
-        self.assertFalse(self.call("/api/links", {"url": "https://a.com/0", "later": False}, token=self.token)[1]["link"]["later"])
+        got = self.call("/api/links", {"url": "https://a.com/0", "reading": "read"}, token=self.token)[1]["link"]
+        self.assertEqual(got["reading"], "read")
 
-    def test_a_tag_can_be_pinned_and_renamed_everywhere(self):
+    def test_a_tag_can_be_renamed_joined_and_removed(self):
         for n, tags in enumerate((["sale"], ["sales", "sale"], ["other"])):
             self.save(f"https://a.com/{n}", tags=tags)
-        self.assertEqual(self.call("/api/tags", {"tag": "sale", "pinned": True})[1]["pins"], ["sale"])
-        self.assertEqual(self.call("/api/tags", {"tag": "sale", "name": "Sales"})[1], {"tag": "sales", "pins": ["sales"]})
-        got = self.call("/api/links")[1]
-        self.assertEqual((sorted(x["tags"] for x in got["links"]), got["pins"]), ([["other"], ["sales"], ["sales"]], ["sales"]))
-        self.assertEqual(self.call("/api/tags", {"tag": "sales", "pinned": False})[1]["pins"], [])
+        tags = lambda: sorted(x["tags"] for x in self.call("/api/links")[1]["links"])
+        self.assertEqual(self.call("/api/tags", {"tag": "sale", "name": "Sales"})[1], {"tag": "sales"})
+        self.assertEqual(tags(), [["other"], ["sales"], ["sales"]])
         self.assertEqual(self.call("/api/tags", {"tag": "sales", "name": " "})[0], 400)
-        self.assertEqual(self.call("/api/tags", {"tag": "sales"}, token=self.token)[0], 401)
+        self.assertEqual(self.call("/api/tags", {"tag": "sales", "remove": True}, token=self.token)[0], 401)
+        self.assertEqual(self.call("/api/tags", {"tag": "sales", "remove": True})[0], 200)
+        self.assertEqual(tags(), [[], [], ["other"]])
 
     def test_a_library_from_the_first_version_keeps_its_links(self):
         old, server.DATA = server.DATA, Path(tempfile.mkdtemp())
@@ -244,7 +249,7 @@ class App(Running):
                 c = server.db()
                 [link] = server.all_links(c)
                 c.close()
-                self.assertEqual((link["note"], link["status"], link["later"], link["fav"], link["tags"]), ("kept #as is", "read", False, False, []))
+                self.assertEqual((link["note"], link["status"], link["reading"], link["fav"], link["tags"]), ("kept #as is", "read", "", False, []))
         finally:
             server.DATA = old
 
