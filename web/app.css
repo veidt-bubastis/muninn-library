@@ -652,7 +652,7 @@ mark {
   display: none;
 }
 .picking.picking .strip .t.pic .c {
-  padding-right: 92px;
+  padding-right: 54px;
 }
 .t .m {
   display: -webkit-box;
@@ -687,8 +687,9 @@ mark {
   stroke: none;
 }
 .picking .bd {
-  right: 54px;
-  bottom: 14px;
+  right: 15px;
+  bottom: 52px; /* above the ring, so the site keeps its line */
+  flex-direction: column;
 }
 .picking .t::before {
   content: "";
