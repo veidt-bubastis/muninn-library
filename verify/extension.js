@@ -47,6 +47,7 @@ const attach = async (url) => {
   return {
     send,
     closed: () => closed,
+    eval: run,
     text: (sel) => run(`document.querySelector("${sel}").textContent`),
     click: (sel) => run(`document.querySelector("${sel}").click()`),
     type: (text) => send("Input.insertText", { text }),
@@ -185,18 +186,27 @@ const attach = async (url) => {
     assert.deepEqual([x.url, x.title, x.desc, x.via], ["https://site.test/one", "A page at /one", "What /one is about", "Chrome"]);
     await p.type("remember this one");
     await p.click("#cr");
+    await p.click("#cl");
     await tab.waitForTimeout(2500);
     await p.shot(path.join(out, "ext-2-caught.png"));
     await p.enter();
     await until("the popup closes itself", async () => p.closed());
-    await until("note and Radar mark arrive", async () => (([x] = await links()), x.note === "remember this one" && x.radar));
+    await until(
+      "note and Radar mark arrive",
+      async () => (([x] = await links()), x.note === "remember this one" && x.radar && x.reading === "later" && !x.fav),
+    );
 
     // ---- the same page again, and closing without pressing Done
     p = await popup();
     await head(p, "Kept before");
+    assert.ok(await p.eval("document.getElementById('cl').getAttribute('aria-pressed') === 'true'"), "it says that this one is to read");
+    await p.click("#cx");
     await p.type("and this too");
     await p.close().catch(() => {});
-    await until("a closed popup keeps the note", async () => (([x] = await links()), x.note === "remember this one\nand this too"));
+    await until(
+      "a closed popup keeps the note",
+      async () => (([x] = await links()), x.note === "remember this one\nand this too" && x.reading === "read"),
+    );
 
     // ---- undo
     p = await popup("/two");

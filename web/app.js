@@ -1,22 +1,40 @@
 // The page: which screen is showing, what moves, and what a click does.
-import { FE, FT, wing, rgb, stage } from "./raven.js";
-import { HOME, PAL, FEATHERS, fold, brief, setNote, update, make, seat, api } from "./library.js";
+import { FE, FT, wing, rgb, stage, hash } from "./raven.js";
+import { HOME, PAL, FEATHERS, fold, brief, dayOf, index, update, make, seat, api } from "./library.js";
 
 const $ = (i) => document.getElementById(i),
   esc = (s) => s.replace(/[&<>"']/g, (c) => "&#" + c.charCodeAt(0) + ";");
 const calm = matchMedia("(prefers-reduced-motion: reduce)");
 let items = [],
   shown = items,
-  mode = "home", // home, list (searching from home), wall, open, add, keys, door
+  shelf = new Set(), // what is picked in the row of tags: fav, none (no tag yet), or # and a tag
+  tab = "later", // the half of the Reading screen that shows
+  picked = null, // the links selected on the wall, while selecting
+  from = "", // tags, when the wall was opened from there
+  mode = "home", // home, list (narrowed from home), reading, tags, wall, open, add, keys, door
   cur = null,
   ready = false,
   sound = false;
 const where = (x) => `${x.src}, saved ${x.day}`;
 const words = () => fold($("q").value.trim()).split(/\s+/).filter(Boolean);
-const found = () => {
-  const w = words();
-  return w.length ? items.filter((x) => w.every((k) => x.hay.includes(k))) : items;
+const on = (k) => (x) => (k === "fav" ? x.fav : k === "none" ? !x.tags.length : x.tags.includes(k.slice(1)));
+const reading = (k) => {
+  const all = items.filter((x) => x.reading === k);
+  return k === "read" ? all.sort((a, b) => b.readAt - a.readAt) : all;
 };
+// Several tags show the links that have any of them. Favorites narrows whatever is picked beside it.
+const fits = (x) => {
+  const tags = [...shelf].filter((k) => k !== "fav");
+  return (!shelf.has("fav") || x.fav) && (!tags.length || tags.some((k) => on(k)(x)));
+};
+const narrowed = () => shelf.size > 0 || words().length > 0;
+const found = () => {
+  if (mode === "reading" || (mode === "open" && back === "reading")) return reading(tab).filter(fits);
+  const w = words(),
+    all = shelf.size ? items.filter(fits) : items;
+  return w.length ? all.filter((x) => w.every((k) => x.hay.includes(k))) : all;
+};
+const tagged = (x, w) => x.tags.map((t) => "#" + t).filter((t) => w.some((k) => fold(t).includes(k)));
 // The text with every match marked.
 const lit = (s, w) => {
   const c = [...s],
@@ -60,7 +78,8 @@ const size = () => {
   cv.width = W * Rt;
   cv.height = H * Rt;
   fit();
-  if (mode === "wall" && W !== w0) wall();
+  if (W !== w0 && mode === "wall") wall();
+  if (W !== w0 && mode === "tags") tagWall();
 };
 // P is everything that moves. Each value chases its target.
 const P = {
@@ -99,11 +118,12 @@ let turn = null,
   feather = null;
 const place = () => {
   const s = small();
-  const f = s ? { x2: W * 0.66, y2: H * 0.29, z2: H * 0.142 } : { x2: W * 0.785, y2: H * 0.545, z2: H * 0.345 };
+  const f = s ? { x2: W * 0.66, y2: H * 0.29 - $("open").scrollTop, z2: H * 0.142 } : { x2: W * 0.785, y2: H * 0.545, z2: H * 0.345 };
   if (mode === "keys" && s) return { x: W * 0.5, y: H * 0.86, z: Math.min(W * 0.17, H * 0.08), ...f };
-  if (mode === "list")
+  if (mode === "reading" && s) return { x: W * 0.52, y: -H * 0.3, z: H * 0.1, ...f }; // it flies off, the list needs the room
+  if (mode === "list" || mode === "reading")
     return s
-      ? { x: W * 0.52, y: 112 + H * 0.12, z: Math.min(W * 0.2, H * 0.09), ...f }
+      ? { x: W * 0.52, y: ($("shelves").hidden ? 112 : 160) + H * 0.12, z: Math.min(W * 0.2, H * 0.09), ...f }
       : { x: W * 0.8, y: H * 0.5, z: Math.min(H * 0.29, W * 0.165), ...f };
   return s
     ? { x: W * 0.52, y: H * 0.33, z: Math.min(W * 0.3, H * 0.142), ...f }
@@ -121,7 +141,8 @@ const step = (ms) => {
     Object.assign(P, t);
     step.jump = 0;
   }
-  for (const k of ["x", "y", "z", "x2", "y2", "z2"]) go1(k, t[k], dt, 4);
+  for (const k of ["x", "y", "z", "x2", "z2"]) go1(k, t[k], dt, 4);
+  go1("y2", t.y2, dt, mode === "open" ? 18 : 4); // on a phone it scrolls away with the words
   const single = mode === "open",
     M = single ? 1 : 0;
   // a constant-rate morph reads as pouring, so M moves linearly
@@ -176,7 +197,7 @@ const step = (ms) => {
     ["--g", "--i", "--h"].forEach((k, i) => document.documentElement.style.setProperty(k, css[i]));
   }
   const own = new Map(items.map((x) => [x.slot, x])),
-    q = words().length > 0;
+    q = mode === "reading" || narrowed();
   FE.forEach((f, i) => {
     const s = st[i],
       x = f[7] < 0 ? null : own.get(f[7]),
@@ -197,7 +218,7 @@ const paint = () => sand.paint({ W, H, Rt, P, clock, x: feather || items[0] || N
 
 const loop = (ms) => {
   step(ms);
-  if (mode !== "wall" || P.M > 0) paint();
+  if (!/wall|tags/.test(mode) || P.M > 0) paint();
   requestAnimationFrame(loop);
 };
 const proj = (p) => {
@@ -294,13 +315,14 @@ const flap = () => {
 // ---------- words ----------
 // Largest size at which the title fits its box.
 const fitTo = (el, max, min, hgt) => {
+  // the widest word in ems, so that no word is cut in two
+  const wide = Math.max(...el.textContent.split(/[\s\/]+/).map((s) => s.length * 0.66 + (s.match(/[mw]/gi) || []).length * 0.27));
   let a = min,
     b = max;
   for (let i = 0; i < 8; i++) {
     const m = (a + b) / 2;
     el.style.fontSize = m + "px";
-    const w = Math.max(...el.textContent.split(/[\s\/]+/).map((s) => s.length)) * m * 0.66;
-    if (el.scrollHeight <= hgt && w <= el.clientWidth) a = m;
+    if (el.scrollHeight <= hgt && wide * m <= el.clientWidth) a = m;
     else b = m;
   }
   el.style.fontSize = a + "px";
@@ -314,8 +336,9 @@ const hello = () => {
   const n = items.length;
   if (!ready) return "";
   if (!n) return "Nothing here yet. Save a link and it becomes the first feather in the raven's wing.";
-  if (n === 1) return "One link you read and liked. It is the first feather in the raven's wing.";
-  return `${n} links you read and liked. ${n > FEATHERS ? `The newest ${FEATHERS} are the feathers` : "Each one is a feather"} in the raven's wing.`;
+  if (n === 1) return "One link you kept. It is the first feather in the raven's wing.";
+  const wait = reading("later").length;
+  return `${n} links you kept${wait ? `, ${wait} still to read` : ""}. ${n > FEATHERS ? `The newest ${FEATHERS} are the feathers` : "Each one is a feather"} in the raven's wing.`;
 };
 const say = () => {
   const x = cur;
@@ -331,18 +354,31 @@ const pick = (x) => {
   if (x === cur) return;
   cur = x;
   if (mode === "home") say();
-  if (mode === "list") for (const b of $("list").querySelectorAll("button")) b.classList.toggle("on", !!x && +b.dataset.i === x.id);
+  if (/list|reading/.test(mode))
+    for (const b of document.querySelectorAll("[data-i]")) b.classList.toggle("on", !!x && +b.dataset.i === x.id);
   if (x) pluck(x.slot);
 };
 const MISS = "Nothing by that name. Try one word from the title, the site or your note.";
+const empty = () =>
+  words().length
+    ? MISS
+    : shelf.has("none") && shelf.size === 1
+      ? "Every link has a tag."
+      : shelf.size
+        ? "Nothing here fits what you picked."
+        : "No links here yet.";
+const line = (x) => [x.host, x.day, { later: "to read", read: "read" }[x.reading], x.fav && "favorite"].filter(Boolean).join(", ");
+const blocks = (x) =>
+  x.tags.length ? `<i class="ts">${x.tags.map((t) => `<i class="tag" style="${paintOf(t)}">${esc(t)}</i>`).join("")}</i>` : "";
 const rows = () => {
+  dye();
   const w = words(),
     n = shown.length;
-  let h = `<h2>${n ? n + (n === 1 ? " link" : " links") : MISS}</h2>`;
+  let h = `<h2>${n ? n + (n === 1 ? " link" : " links") : empty()}</h2>`;
   for (const x of shown) {
     const inD = x.desc && w.some((k) => fold(x.desc).includes(k) && !fold(x.title + x.note).includes(k)),
       s = inD ? x.desc : x.note;
-    h += `<button type="button" data-i="${x.id}"><b class="wide">${lit(x.name, w)}</b>${s ? `<span>${lit(s, w)}</span>` : ""}<small>${lit(x.host, w)}, ${x.day}</small></button>`;
+    h += `<button type="button" data-i="${x.id}"><b class="wide">${lit(x.name, w)}</b>${s ? `<span>${lit(s, w)}</span>` : ""}<small>${lit(line(x), w)}</small>${blocks(x)}</button>`;
   }
   $("list").innerHTML = h;
   [...$("list").querySelectorAll("button")].forEach((b, i) => {
@@ -407,10 +443,26 @@ const pack = (list, n) => {
 };
 // Tiles further down are made when the scroll gets near them, so a large library opens as fast as a small one.
 let reach = 0;
+const G = 4;
+const columns = () => {
+  const n = W >= 1500 ? 7 : W >= 1140 ? 6 : W >= 900 ? 5 : W >= 760 ? 4 : 2;
+  return [n, (W - G * (n - 1)) / n];
+};
+// The corner of a tile says what it is: a ring is to read, a tick is read, a star is a favorite.
+const RING = '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.500"/></svg>',
+  TICK = '<svg viewBox="0 0 24 24"><path d="M5 12.500l4.700 4.700L19.500 7"/></svg>',
+  STAR =
+    '<svg viewBox="0 0 24 24" class="f"><path d="M12 2.800l2.800 6 6.500.8-4.800 4.500 1.300 6.500L12 17.400l-5.800 3.200 1.300-6.500L2.700 9.600l6.500-.8z"/></svg>';
+const badge = (x, e) => {
+  const h = (x.fav ? STAR : "") + (x.reading === "read" ? TICK : x.reading ? RING : "");
+  if (e.bd !== h) e.querySelector(".bd").innerHTML = e.bd = h;
+  e.classList.toggle("sel", !!picked?.has(x));
+  if (picked) e.setAttribute("aria-pressed", picked.has(x));
+  else e.removeAttribute("aria-pressed");
+  e.title = [x.reading === "later" ? "To read" : x.reading === "read" ? "Read" : "", x.fav ? "Favorite" : ""].filter(Boolean).join(", ");
+};
 const wall = () => {
-  const n = W >= 1500 ? 7 : W >= 1140 ? 6 : W >= 900 ? 5 : W >= 760 ? 4 : 2,
-    G = 4,
-    u = (W - G * (n - 1)) / n,
+  const [n, u] = columns(),
     w = words(),
     [out, gaps, rowsN] = pack(shown, n),
     grid = $("grid"),
@@ -419,7 +471,7 @@ const wall = () => {
   grid.querySelectorAll(".x").forEach((e) => e.remove());
   $("wall").classList.toggle("strip", strip);
   $("none").hidden = shown.length > 0;
-  $("none").textContent = shown.length ? "" : items.length ? MISS : hello();
+  $("none").textContent = shown.length ? "" : items.length ? empty() : hello();
   const keep = new Set(out.map((o) => o[0].id));
   for (const [id, e] of tiles)
     if (!keep.has(id)) {
@@ -450,17 +502,18 @@ const wall = () => {
       e.style.setProperty("--tg", x.pal[0]);
       e.style.setProperty("--ti", x.pal[1]);
       e.innerHTML =
+        '<i class="bd"></i>' +
         (x.img ? '<img alt="" loading="lazy">' : '<canvas aria-hidden="true"></canvas>') +
         '<span class="c"><b class="wide"></b><small></small></span>';
       if (x.img) {
-        const im = e.firstChild;
+        const im = e.querySelector("img");
         im.onerror = () => {
           im.remove();
           e.classList.remove("pic");
         };
         im.src = x.img;
       }
-      e.onclick = () => dive(x, e);
+      e.onclick = () => (picked ? choose(x) : dive(x, e));
       e.onpointerenter = (v) => {
         if (v.pointerType === "mouse") pluck(x.slot);
       };
@@ -469,13 +522,15 @@ const wall = () => {
     e.classList.remove("gone");
     e.tabIndex = 0;
     grid.append(e);
+    badge(x, e);
     const b = e.querySelector("b"),
       sm = e.querySelector("small"),
       inD = w.length && w.some((q) => !fold(x.title + x.note + x.host).includes(q) && fold(x.desc).includes(q)),
       extra = x.title ? (inD ? x.desc : x.note) : "";
     b.innerHTML = lit(label(x), w);
     sm.innerHTML =
-      (extra && (x.img || cw > ch || inD) ? `<span class="n${inD ? " m" : ""}">${lit(extra, w)}<br></span>` : "") + lit(x.src, w);
+      (extra && (x.img || cw > ch || inD) ? `<span class="n${inD ? " m" : ""}">${lit(extra, w)}<br></span>` : "") +
+      lit([x.src, ...tagged(x, w)].join(", "), w);
     const key = [Math.round(tw), Math.round(th), x.ring, x.url, label(x), strip] + "",
       changed = e.key !== key;
     if (changed) {
@@ -584,10 +639,13 @@ const settle = () => {
     e.style.transform = "";
   }
 };
+let spot = 0; // where the open link was in the list, for when it has just left it, like a read one leaves To read
 const go = (d) => {
-  const n = shown.length;
-  if (n < 2) return;
-  const x = shown[(Math.max(0, shown.indexOf(turn ? turn.x : cur)) + d + n) % n];
+  const n = shown.length,
+    now = turn ? turn.x : cur,
+    i = shown.indexOf(now);
+  if (!n || (n === 1 && i === 0)) return;
+  const x = shown[((i < 0 ? spot - (d > 0) : i) + d + n) % n];
   document.activeElement?.blur?.();
   pluck(x.slot);
   flush();
@@ -606,7 +664,7 @@ $("pv").onclick = () => go(-1);
 $("nx").onclick = () => go(1);
 let sw = null;
 $("app").addEventListener("pointerdown", (e) => {
-  if (mode === "open" && e.pointerType === "touch" && !turn && document.activeElement !== $("note"))
+  if (mode === "open" && e.pointerType === "touch" && !turn && !/INPUT|TEXTAREA/.test(document.activeElement?.tagName))
     sw = { x: e.clientX, y: e.clientY, t: e.timeStamp, id: e.pointerId };
 });
 $("app").addEventListener("pointermove", (e) => {
@@ -658,7 +716,7 @@ $("app").addEventListener("pointercancel", lift1);
 let back = "home";
 const pull = (x) => {
   cur = feather = x;
-  if (mode !== "open") back = /list|wall/.test(mode) ? mode : "home";
+  if (mode !== "open") back = /list|wall|reading/.test(mode) ? mode : "home";
   pluck(x.slot);
   to("open");
 };
@@ -668,19 +726,32 @@ const to = (m) => {
   flush();
   mode = m;
   trail(m);
+  if (m !== "wall") select(false);
   $("nav").hidden = m === "door";
+  for (const [id, k] of [
+    ["mode", "wall"],
+    ["nr", "reading"],
+    ["nt", "tags"],
+    ["plus", "add"],
+  ])
+    m === k ? $(id).setAttribute("aria-current", "page") : $(id).removeAttribute("aria-current");
   $("find").hidden = !/home|list|wall/.test(m);
   $("hero").hidden = $("foot").hidden = m !== "home";
   $("open").hidden = m !== "open";
   $("list").hidden = m !== "list";
   $("wall").hidden = m !== "wall";
+  $("reading").hidden = m !== "reading";
+  $("tags").hidden = m !== "tags";
+  $("sel").hidden = m !== "wall";
   $("app").classList.toggle("walled", m === "wall");
+  $("app").classList.toggle("flat", m === "wall" || m === "tags");
   $("add").hidden = m !== "add";
   $("keys").hidden = m !== "keys";
   $("door").hidden = m !== "door";
-  $("mode").textContent = m === "wall" ? "The raven" : "All links";
   turn = null;
   hold = false;
+  if (/list|wall|reading/.test(m)) shown = found();
+  shelves();
   if (m === "wall") {
     reach = top0 + H * 3;
     wall();
@@ -689,6 +760,8 @@ const to = (m) => {
   drag = [0, 0];
   if (m === "home") say();
   if (m === "list") rows();
+  if (m === "reading") readings();
+  if (m === "tags") tagWall();
   if (m === "open") fill();
   if (m === "add") {
     cur = null;
@@ -722,9 +795,12 @@ const facts = () => {
   $("od").hidden = !$("od").textContent;
   if (document.activeElement !== $("note")) $("note").value = x.note;
   $("go").href = x.url;
-  $("bk").textContent = back === "list" ? "Back to the list" : back === "wall" ? "Back to the wall" : "Put it back";
-  $("at").textContent = shown.includes(x) ? `${shown.indexOf(x) + 1} of ${shown.length}` : "";
-  radar();
+  $("bk").textContent =
+    back === "list" ? "Back to the list" : back === "wall" ? "Back to the links" : back === "reading" ? "Back to Reading" : "Put it back";
+  if (shown.includes(x)) spot = shown.indexOf(x);
+  $("at").textContent = shown.includes(x) ? `${spot + 1} of ${shown.length}` : "";
+  marks();
+  tagRow();
   fit();
 };
 const fill = () => {
@@ -733,15 +809,423 @@ const fill = () => {
   facts();
   $("open").scrollTop = 0;
 };
-const radar = () => {
+const marks = () => {
+  $("td").setAttribute("aria-pressed", cur.reading === "later");
+  $("rd").setAttribute("aria-pressed", cur.reading === "read");
+  $("fv").setAttribute("aria-pressed", cur.fav);
   const n = !!cur.note.trim();
   if (!n) cur.ring = false;
   $("rad").textContent = cur.ring ? "Marked for Radar" : n ? "Mark for Radar" : "Add a note to mark for Radar";
   $("rad").disabled = !n;
   $("rad").setAttribute("aria-pressed", cur.ring);
 };
-const home = () => {
+const tagRow = () => {
+  const x = cur;
+  dye();
+  $("tl").innerHTML = x.tags
+    .map((t) => `<button class="tag" type="button" style="${paintOf(t)}" aria-label="Remove the tag ${esc(t)}">${esc(t)}</button>`)
+    .join("");
+  [...$("tl").children].forEach((b, i) => {
+    b.onclick = () => retag(x.tags.filter((_, j) => j !== i));
+  });
+  known(x.tags);
+};
+const known = (but = []) => {
+  $("known").innerHTML = [...count().keys()]
+    .filter((t) => !but.includes(t))
+    .map((t) => `<option value="${esc(t)}">`)
+    .join("");
+};
+const retag = (list) => {
+  cur.tags = [...new Set(list)].slice(0, 20);
+  index(cur);
+  later(cur);
+  tagRow();
+};
+const typed = (e) => {
+  const more = e.value
+    .split(",")
+    .map((t) =>
+      t
+        .replace(/\s+/g, " ")
+        .replace(/^[ #]+|[ #]+$/g, "")
+        .toLowerCase(),
+    )
+    .filter(Boolean);
+  e.value = "";
+  return more;
+};
+const addTag = () => {
+  const more = typed($("tag"));
+  if (more.length) retag([...cur.tags, ...more]);
+};
+$("tag").onkeydown = (e) => {
+  if ((e.key !== "Enter" && e.key !== ",") || e.isComposing) return;
+  e.preventDefault();
+  addTag();
+};
+$("tag").onblur = () => cur && addTag();
+const mark = (x, k) => {
+  x.reading = k;
+  x.readAt = k === "read" ? Date.now() / 1000 : null;
+  later(x);
+};
+for (const [id, k] of [
+  ["td", "later"],
+  ["rd", "read"],
+])
+  $(id).onclick = () => {
+    mark(cur, cur.reading === k ? "" : k);
+    pluck(cur.reading ? 9 : 4);
+    marks();
+    flush();
+  };
+$("fv").onclick = () => {
+  cur.fav = !cur.fav;
+  pluck(cur.fav ? 9 : 4);
+  marks();
+  later(cur);
+  flush();
+};
+// Back from a page that was waiting to be read: one press takes it off the list.
+let opened = null;
+$("go").onclick = () => (opened = cur.reading === "later" ? cur : null);
+const returned = () => {
+  const x = opened;
+  opened = null;
+  if (x?.reading !== "later" || !items.includes(x)) return;
+  tell("Finished reading?", "Mark as read", () => {
+    mark(x, "read");
+    pluck(9);
+    flush();
+    redraw();
+  });
+};
+
+// ---------- tags: each one has its own colours ----------
+const count = (all = items) => {
+  dye();
+  const n = new Map();
+  for (const x of all) for (const t of x.tags) n.set(t, (n.get(t) || 0) + 1);
+  return new Map([...n].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])));
+};
+let pals = new Map();
+// Its own colour each time, the oldest tag choosing first, and no two alike until all nine are taken.
+const dye = () => {
+  pals = new Map();
+  let free = [];
+  for (const x of [...items].sort((a, b) => a.id - b.id))
+    for (const t of x.tags) {
+      if (pals.has(t)) continue;
+      if (!free.length) free = [...PAL];
+      pals.set(t, free.splice(Math.floor(hash(t + "tag") * free.length), 1)[0]);
+    }
+};
+const palOf = (t) => pals.get(t) || PAL[0];
+// On a page of the same colour the tag swaps its two colours, so it still stands out.
+const paintOf = (t) => {
+  let [g, i] = palOf(t);
+  if (mode === "open" && cur?.pal[0] === g) [g, i] = [i, g];
+  return `--tg:${g};--ti:${i}`;
+};
+// The row of tags to pick from. It stands under the search, and on the Reading screen above its list.
+let pressed = null; // the one just pressed stays in sight. A tap on an iPhone does not focus it
+const fillShelf = (e, all, whole) => {
+  const n = count(all),
+    stars = all.filter((x) => x.fav).length,
+    one = (k, name, much, style = "") => {
+      const is = k ? shelf.has(k) : !shelf.size;
+      return `<button class="tag${style ? "" : " line"}" type="button"${style && ` style="${style}"`} data-k="${esc(k)}" aria-pressed="${is}">${esc(name)} <small>${much}</small></button>`;
+    };
+  // what is picked stays in the row even when nothing has it any more, so it can be taken off
+  for (const k of shelf) if (k[0] === "#" && !n.has(k.slice(1))) n.set(k.slice(1), 0);
+  let h = stars || shelf.has("fav") ? one("fav", "Favorites", stars) : "";
+  if (shelf.has("none")) h += one("none", "No tag yet", all.filter(on("none")).length);
+  for (const [t, much] of n) h += one("#" + t, t, much, paintOf(t));
+  if (h && whole) h = one("", "All", all.length) + h;
+  e.hidden = !h;
+  if (e.was === h) return;
+  const had = e.contains(document.activeElement),
+    along = e.scrollLeft;
+  e.was = h;
+  e.innerHTML = h;
+  e.scrollLeft = along;
+  const now = (k) => [...e.children].find((b) => b.dataset.k === k);
+  if (had) now(pressed)?.focus({ preventScroll: true });
+  // only the row moves, and only for a new pick: on Reading the list below may be scrolled
+  const picks = [...shelf].join("\n"),
+    b = picks !== e.picks && (now(pressed) || e.querySelector("[aria-pressed=true]"));
+  e.picks = picks;
+  if (!b) return;
+  const at = b.getBoundingClientRect(),
+    row = e.getBoundingClientRect();
+  if (at.left < row.left) e.scrollLeft += at.left - row.left - 28;
+  else if (at.right > row.right) e.scrollLeft += at.right - row.right + 28;
+};
+const shelves = () => {
+  const e = $("shelves");
+  fillShelf(e, items, mode === "wall");
+  e.hidden ||= !/home|list|wall/.test(mode);
+  $("app").classList.toggle("shelved", !e.hidden);
+};
+const narrow = (k) => {
+  flush();
+  if (!k) shelf.clear();
+  else if (!shelf.delete(k)) shelf.add(k);
+  cur = null;
+  if (mode === "reading") return readings();
+  if (mode === "wall") {
+    shown = found();
+    $("wall").scrollTop = 0;
+    reach = H * 3;
+    shelves();
+    wall();
+    return;
+  }
+  to(narrowed() ? "list" : "home");
+  $("list").scrollTop = 0;
+  if (narrowed() && shown.length) pick(shown[0]);
+};
+$("shelves").onclick = $("rs").onclick = (e) => {
+  const b = e.target.closest("button");
+  if (!b) return;
+  narrow((pressed = b.dataset.k));
+  pressed = null;
+};
+// Every screen starts with nothing picked and nothing typed.
+const clear = () => {
   $("q").value = "";
+  shelf.clear();
+};
+
+// The Tags page: a wall of tags, the bigger the more links they hold.
+let editing = "";
+const editTag = async (change) => {
+  try {
+    await flush();
+    await send("tags", { tag: editing, ...change });
+    editing = "";
+    rev = -1;
+    await refresh();
+  } catch (e) {
+    tell(e.message);
+  }
+};
+const showTag = (k) => {
+  clear();
+  shelf.add(k);
+  cur = null;
+  top0 = 0;
+  from = "tags";
+  to("wall");
+};
+const tagWall = () => {
+  const n = count(),
+    most = Math.max(1, ...n.values()),
+    [cols, u] = columns(),
+    bare = items.filter(on("none")).length,
+    grid = $("tg");
+  if (editing && n.has(editing) && grid.querySelector("form")) return;
+  grid.style.gridTemplateColumns = `repeat(${cols},1fr)`;
+  grid.style.gridAutoRows = u + "px";
+  grid.innerHTML = "";
+  if (!n.size) {
+    grid.innerHTML = '<p class="wide">No tags yet. Open a link and add one, or type #sales in the note when you save it.</p>';
+    grid.style.gridAutoRows = "auto";
+  }
+  const lay = (t, name, much, more, w, h, pal) => {
+    const e = document.createElement("div"),
+      tw = w * u + (w - 1) * G,
+      th = h * u + (h - 1) * G;
+    e.className = "tt" + (w > h ? " low" : "");
+    e.style.cssText = `--tg:${pal[0]};--ti:${pal[1]};grid-area:span ${h}/span ${w}`;
+    e.innerHTML = `<canvas aria-hidden="true" hidden></canvas><button class="all" type="button"><b class="wide">${esc(name)}</b><small>${much} ${much === 1 ? "link" : "links"}${more}</small></button>${t ? '<button class="ed" type="button">Edit</button>' : ""}`;
+    grid.append(e);
+    fitTo(e.querySelector("b"), w > 1 ? 104 : 50, 17, th * (h > 1 ? 0.42 : 0.5));
+    if (t && w * h > 1) {
+      const x = { url: t, seed: hash(t), pat: Math.floor(hash(t + "p") * 4), pal, ring: false },
+        cv = e.querySelector("canvas");
+      cv.hidden = false;
+      h > 1
+        ? sand.plume(x, cv, tw, th, tw * 0.7, th * 0.74, th * 0.27, -0.5)
+        : sand.plume(x, cv, tw, th, tw * 0.82, th * 0.56, th * 0.46, -0.5);
+    }
+    e.querySelector(".all").onclick = () => showTag(t ? "#" + t : "none");
+    if (t) e.querySelector(".ed").onclick = () => edit(e, t, w, h);
+  };
+  for (const [t, much] of n) {
+    const wait = items.filter((x) => x.reading === "later" && x.tags.includes(t)).length,
+      big = much / most;
+    lay(
+      t,
+      t,
+      much,
+      wait ? `, ${wait} to read` : "",
+      big > (cols > 2 ? 0.3 : 0.6) ? 2 : 1,
+      cols > 2 && big > 0.66 && much > 2 ? 2 : 1,
+      palOf(t),
+    );
+  }
+  if (n.size && bare) lay("", "No tag yet", bare, "", 1, 1, [HOME[1], HOME[0]]);
+  paint();
+};
+const edit = (e, t, w, h) => {
+  editing = t;
+  known([t]);
+  e.style.gridArea = `span ${h}/span ${Math.max(w, 2)}`;
+  e.innerHTML = `<form><label for="tn">Name of the tag</label><input id="tn" class="wide" type="text" list="known" maxlength="40" autocomplete="off" autocapitalize="none" value="${esc(t)}"><p>Type the name of another tag to join the two.</p><div><button class="pill" type="submit">Save</button><button class="txt" type="button">Remove the tag</button><button class="txt" type="button">Cancel</button></div></form>`;
+  const [, rm, no] = e.querySelectorAll("button"),
+    stop = () => {
+      editing = "";
+      tagWall();
+    };
+  $("tn").select();
+  e.firstChild.onsubmit = (v) => {
+    v.preventDefault();
+    const name = $("tn").value.trim();
+    name && name !== t ? editTag({ name }) : stop();
+  };
+  rm.onclick = () => {
+    if (rm.sure) return editTag({ remove: true });
+    rm.sure = true;
+    rm.textContent = "Remove it from every link";
+  };
+  no.onclick = stop;
+  e.onkeydown = (v) => {
+    if (v.key !== "Escape") return;
+    v.stopPropagation();
+    stop();
+  };
+};
+
+// ---------- reading: what is waiting, and what is done ----------
+const readings = () => {
+  const much = (k) => reading(k).filter(fits).length;
+  fillShelf($("rs"), reading(tab), true);
+  const [a, b] = $("rt").children;
+  for (const [e, k] of [
+    [a, "later"],
+    [b, "read"],
+  ]) {
+    e.lastChild.textContent = much(k);
+    e.setAttribute("aria-pressed", k === tab);
+    e.onclick = () => {
+      tab = k;
+      shown = found();
+      cur = null;
+      $("reading").scrollTop = 0;
+      readings();
+    };
+  }
+  shown = found();
+  $("rl").innerHTML = shown.length
+    ? shown
+        .map(
+          (x) =>
+            `<li data-i="${x.id}"><button class="ck" type="button" role="checkbox" aria-checked="${tab === "read"}" aria-label="Read: ${esc(x.name)}">${TICK}</button><button class="go" type="button"><b class="wide">${esc(x.name)}</b><small>${esc([x.host, tab === "read" ? "read " + dayOf(x.readAt) : "saved " + x.day, x.fav && "favorite"].filter(Boolean).join(", "))}</small>${blocks(x)}</button><a class="txt" href="${esc(x.url)}" target="_blank" rel="noopener" aria-label="Open ${esc(x.name)}">Open</a></li>`,
+        )
+        .join("")
+    : `<li class="lead">${shelf.size ? empty() : tab === "read" ? "Links you mark as read show up here." : "Nothing is waiting. Mark a link To read and it shows up here."}</li>`;
+  [...$("rl").querySelectorAll("[data-i]")].forEach((li, i) => {
+    const x = shown[i],
+      [ck, open] = li.children;
+    li.onpointerenter = () => pick(x);
+    open.onfocus = () => pick(x);
+    open.onclick = () => pull(x);
+    li.lastChild.onclick = () => (opened = x.reading === "later" ? x : null);
+    ck.onclick = () => {
+      const done = x.reading !== "read";
+      mark(x, done ? "read" : "later");
+      ck.setAttribute("aria-checked", done);
+      pluck(done ? 9 : 4);
+      li.classList.toggle("moved", x.reading !== tab);
+      [a, b].forEach((e, j) => (e.lastChild.textContent = much(j ? "read" : "later")));
+      clearTimeout(readings.soon);
+      // the row stays a moment, so a slip can be taken back where it happened
+      readings.soon = setTimeout(() => mode === "reading" && readings(), 1400);
+    };
+  });
+};
+
+// ---------- selecting several on the wall ----------
+const select = (yes) => {
+  if (!!picked === yes) return;
+  picked = yes ? new Set() : null;
+  $("sel").setAttribute("aria-pressed", yes);
+  $("app").classList.toggle("picking", yes);
+  $("bar").hidden = !yes;
+  bar();
+  for (const x of items) if (tiles.has(x.id)) badge(x, tiles.get(x.id));
+  if (yes || mode !== "wall") return;
+  // links that were changed out of the picked tags stay until here, so that a slip can be taken back
+  shown = found();
+  wall();
+};
+const bar = (naming = false) => {
+  if (!picked) return;
+  const n = picked.size,
+    all = [...picked];
+  $("bn").textContent = n ? n + " selected" : "Pick some links";
+  $("bb").hidden = naming;
+  $("bf").hidden = !naming;
+  for (const b of $("bb").children) {
+    const k = b.dataset.do;
+    b.disabled = !n;
+    if (k === "fav") b.setAttribute("aria-pressed", n > 0 && all.every((x) => x.fav));
+    if (k === "later" || k === "read") b.setAttribute("aria-pressed", n > 0 && all.every((x) => x.reading === k));
+  }
+};
+const choose = (x) => {
+  picked.has(x) ? picked.delete(x) : picked.add(x);
+  pluck(x.slot);
+  badge(x, tiles.get(x.id));
+  bar(!$("bf").hidden && picked.size > 0);
+};
+const changed = () => {
+  bar();
+  shelves();
+  flush();
+  for (const x of picked) if (tiles.has(x.id)) badge(x, tiles.get(x.id));
+};
+$("sel").onclick = () => select(!picked);
+$("bx").onclick = () => select(false);
+$("bb").onclick = (e) => {
+  const b = e.target.closest("button"),
+    k = b?.dataset.do,
+    all = [...picked];
+  if (!b || !all.length) return;
+  if (k === "tag") {
+    known();
+    bar(true);
+    return $("bt").focus();
+  }
+  if (k === "rm") {
+    select(false);
+    return remove(all);
+  }
+  const off = b.getAttribute("aria-pressed") === "true";
+  for (const x of all) {
+    if (k === "fav") {
+      x.fav = !off;
+      later(x);
+    } else mark(x, off ? "" : k);
+  }
+  pluck(off ? 4 : 9);
+  changed();
+};
+$("bf").onsubmit = (e) => {
+  e.preventDefault();
+  const more = typed($("bt"));
+  for (const x of picked) {
+    x.tags = [...new Set([...x.tags, ...more])].slice(0, 20);
+    index(x);
+    if (more.length) later(x);
+  }
+  if (more.length) pluck(9);
+  changed();
+};
+const home = () => {
+  clear();
   shown = items;
   cur = null;
   to("home");
@@ -755,7 +1239,7 @@ $("q").oninput = () => {
     wall();
     return;
   }
-  if (words().length) {
+  if (narrowed()) {
     if (mode !== "list") to("list");
     else rows();
     $("list").scrollTop = 0;
@@ -764,7 +1248,7 @@ $("q").oninput = () => {
 };
 $("find").onsubmit = (e) => {
   e.preventDefault();
-  if (words().length && shown.length) pull(cur || shown[0]);
+  if (narrowed() && shown.length) pull(cur || shown[0]);
 };
 $("ht").onclick = () => (cur ? pull(cur) : flap());
 $("fly").onclick = () => (cur ? pull(cur) : flap());
@@ -773,9 +1257,20 @@ $("home").onclick = () => {
   if (mode !== "door") home();
   flap();
 };
+$("nr").onclick = () => {
+  clear();
+  cur = null;
+  to("reading");
+};
+$("nt").onclick = () => {
+  editing = "";
+  clear();
+  cur = null;
+  to("tags");
+};
 $("mode").onclick = () => {
-  if (mode === "wall") return home();
-  $("q").value = "";
+  from = "";
+  clear();
   shown = items;
   cur = null;
   top0 = 0;
@@ -794,15 +1289,16 @@ $("snd").onclick = () => {
   }
 };
 $("note").oninput = (e) => {
-  setNote(cur, e.target.value);
+  cur.note = e.target.value;
+  index(cur);
   later(cur);
-  radar();
+  marks();
 };
 $("rad").onclick = async () => {
   const x = cur;
   x.ring = !x.ring;
   pluck(9);
-  radar();
+  marks();
   later(x);
   await flush();
 };
@@ -819,29 +1315,45 @@ const tell = (words, act, run) => {
   clearTimeout(told);
   told = setTimeout(() => ($("tell").hidden = true), 9000);
 };
-$("rm").onclick = async () => {
-  const x = cur;
-  items = items.filter((y) => y !== x);
-  shown = found();
+const remove = async (all) => {
+  items = items.filter((y) => !all.includes(y));
   cur = null;
-  to(back);
+  shown = found();
+  mode === "open" ? to(back) : redraw();
   flap();
+  const gone = [];
+  let why;
   try {
-    await send(`links/${x.id}/remove`, {});
-    tell("Link removed", "Undo", async () => {
-      try {
-        await send(`links/${x.id}/restore`, {});
-        await refresh();
-      } catch (e) {
-        tell(e.message);
-      }
-    });
+    for (const x of all) {
+      await send(`links/${x.id}/remove`, {});
+      gone.push(x);
+    }
   } catch (e) {
+    why = e.message;
     rev = -1;
     refresh();
-    tell("Not removed. " + e.message);
   }
+  if (!gone.length) return tell("Not removed. " + why);
+  const said = why
+    ? `${gone.length} of ${all.length} links removed. ${why}`
+    : all.length > 1
+      ? all.length + " links removed"
+      : "Link removed";
+  tell(said, "Undo", () => restore(gone));
 };
+const restore = async (gone) => {
+  const left = [...gone];
+  try {
+    while (left.length) {
+      await send(`links/${left[0].id}/restore`, {});
+      left.shift();
+    }
+  } catch (e) {
+    tell((left.length < gone.length ? left.length + " not back yet. " : "Not back yet. ") + e.message, "Try again", () => restore(left));
+  }
+  await refresh();
+};
+$("rm").onclick = () => remove([cur]);
 $("add").onsubmit = async (e) => {
   e.preventDefault();
   const b = $("add").querySelector(".pill");
@@ -858,7 +1370,7 @@ $("add").onsubmit = async (e) => {
       seat(items);
     }
     if (mode === "add") {
-      $("q").value = "";
+      clear();
       shown = items;
       if (!calm.matches) P.B = 0.9;
       pull(x);
@@ -879,7 +1391,7 @@ let rev = -1,
   writes = 0,
   wait = 1,
   poll;
-const unsent = new Map(); // links whose note or mark has not reached the server, and the timer that will send it
+const unsent = new Map(); // links whose note, marks or tags have not reached the server, and the timer that will send it
 const send = async (path, body) => {
   writes++;
   try {
@@ -895,15 +1407,16 @@ const later = (x) => {
   clearTimeout(unsent.get(x));
   unsent.set(x, setTimeout(flush, 700));
 };
+const change = (x) => ({ note: x.note, radar: x.ring && !!x.note.trim(), reading: x.reading, fav: x.fav, tags: x.tags });
 const flush = async () => {
   for (const x of [...unsent.keys()]) {
     clearTimeout(unsent.get(x));
-    const { note, ring } = x;
+    const sent = JSON.stringify(change(x));
     try {
-      await send("links/" + x.id, { note, radar: ring && !!note.trim() });
-      if (x.note === note && x.ring === ring) unsent.delete(x);
+      await send("links/" + x.id, JSON.parse(sent));
+      if (JSON.stringify(change(x)) === sent) unsent.delete(x);
     } catch (e) {
-      tell("Your note is not saved yet. " + e.message, "Try again", flush);
+      tell("Your change is not saved yet. " + e.message, "Try again", flush);
     }
   }
 };
@@ -912,9 +1425,12 @@ const redraw = () => {
     cur = null;
     if (mode === "open") return to(back);
   }
+  shelves();
   if (mode === "home") say();
   if (mode === "list") rows();
   if (mode === "wall") wall();
+  if (mode === "reading") readings();
+  if (mode === "tags") tagWall();
   if (mode === "open") facts();
 };
 const refresh = async () => {
@@ -928,7 +1444,11 @@ const refresh = async () => {
       const old = new Map(items.map((x) => [x.id, x]));
       items = got.links.map((r) => (old.has(r.id) ? update(old.get(r.id), r, unsent.has(old.get(r.id))) : make(r)));
       seat(items);
+      if (picked) picked = new Set([...picked].filter((x) => items.includes(x)));
+      const was = shown,
+        now = turn ? turn.x : cur;
       shown = found();
+      if (was.includes(now)) spot = was.slice(0, was.indexOf(now)).filter((x) => shown.includes(x)).length;
       rev = got.rev;
       redraw();
     } else if (mode === "home" && !cur) say();
@@ -947,13 +1467,18 @@ const soon = (s) => {
   clearTimeout(poll);
   if (!document.hidden && mode !== "door") poll = setTimeout(refresh, s * 1000);
 };
-document.addEventListener("visibilitychange", () => (document.hidden ? flush() : mode !== "door" && refresh()));
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) return flush();
+  returned();
+  if (mode !== "door") refresh();
+});
 
 // ---------- the browser's own back button ----------
 let deep = 0,
   mine = 0;
+const depth = (m) => (/home|list|door/.test(m) ? 0 : m === "open" ? depth(back) + 1 : m === "wall" && from ? 2 : 1);
 const trail = (m) => {
-  const d = /home|list|door/.test(m) ? 0 : m === "open" && back === "wall" ? 2 : 1;
+  const d = depth(m);
   if (d < deep) {
     mine++;
     history.go(d - deep);
@@ -966,6 +1491,7 @@ addEventListener("popstate", (e) => {
   const was = mode;
   deep = e.state || 0;
   if (was === "open") to(back);
+  else if (was === "wall" && from) $("nt").onclick();
   else if (was !== "door") home();
 });
 
@@ -1011,7 +1537,7 @@ $("bye").onclick = async () => {
     tiles.forEach((e) => e.remove());
     tiles.clear();
     cur = feather = null;
-    $("q").value = "";
+    clear();
     to("door");
   } catch (e) {
     tell(e.message);
@@ -1138,6 +1664,7 @@ const swing = (d) => {
 addEventListener("keydown", (e) => {
   const el = document.activeElement,
     t = /INPUT|TEXTAREA/.test(el?.tagName);
+  if (e.key === "Escape" && picked) return select(false);
   if (e.key === "Escape" && mode !== "door") {
     mode === "open" ? to(back) : home();
     return;
@@ -1167,10 +1694,12 @@ document.fonts.ready.then(() => {
   fit();
   for (const e of tiles.values()) e.key = "";
   if (mode === "wall") wall();
+  if (mode === "tags") tagWall();
 });
 requestAnimationFrame(loop);
 // The browser check runs without a graphics card, so it steps the animation by hand.
 self.muninn = {
+  shown: () => shown.map((x) => x.id),
   frames: (n) => {
     for (let i = 0; i < n; i++) step(prev + 16);
     paint();

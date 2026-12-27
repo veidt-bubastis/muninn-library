@@ -91,12 +91,12 @@ chrome.runtime.onMessage.addListener((m, from, reply) => {
   answer[m.do](m).then(reply, (e) => reply({ error: e.message, code: e.code }));
   return true;
 });
-// The popup sends each keystroke here. When it closes, for whatever reason, the note is saved.
+// The popup sends each keystroke here. When it closes, for whatever reason, the note and the marks are saved.
 chrome.runtime.onConnect.addListener((port) => {
   let draft = null;
   port.onMessage.addListener((d) => (draft = d));
   port.onDisconnect.addListener(() => {
-    if (draft?.note) keep(draft).catch(() => flash("!"));
+    if (draft && (draft.note || "reading" in draft || "fav" in draft)) keep(draft).catch(() => flash("!"));
   });
 });
 

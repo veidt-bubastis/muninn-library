@@ -6,6 +6,7 @@ import json
 import os
 import plistlib
 import struct
+import sqlite3
 import tempfile
 import threading
 import types
@@ -192,6 +193,66 @@ class App(Running):
         self.assertEqual(len(self.settled()), 1)
         self.assertEqual(self.call("/api/links/999", {"note": "x"})[0], 404)
 
+    def test_reading_favorite_and_tags(self):
+        link = self.save("https://a.com/1", tags=["#Go to  Market", "go to market", " ", "a,b"], reading="later")["link"]
+        self.assertEqual((link["reading"], link["fav"], link["tags"]), ("later", False, ["go to market", "a b"]))
+        at = f"/api/links/{link['id']}"
+        link = self.call(at, {"reading": "read", "fav": True})[1]["link"]
+        self.assertEqual((link["reading"], link["fav"], link["tags"]), ("read", True, ["go to market", "a b"]))
+        self.assertGreater(link["read_at"], 0)
+        self.assertEqual(self.call(at, {"reading": "read", "note": "x"})[1]["link"]["read_at"], link["read_at"])
+        self.assertIsNone(self.call(at, {"reading": ""})[1]["link"]["read_at"])
+        self.assertEqual(self.call(at, {"tags": []})[1]["link"]["tags"], [])
+        for bad in ({"reading": "soon"}, {"reading": True}, {"fav": "yes"}, {"tags": "x"}, {"tags": [1]}):
+            self.assertEqual(self.call(at, bad)[0], 400, bad)
+
+    def test_hashtags_in_a_note_become_tags_and_marks(self):
+        for n, (note, want) in enumerate({
+            "great opener #sales #later": ("great opener", "later", False, ["sales"]),
+            "#Fav, #négociation": ("", "", True, ["négociation"]),
+            "twice already #read": ("twice already", "read", False, []),
+            "why #sales calls fail": ("why #sales calls fail", "", False, ["sales"]),
+            "we are #1 in C# and a.com/#top": ("we are #1 in C# and a.com/#top", "", False, []),
+        }.items()):
+            link = self.save(f"https://a.com/{n}", note=note)["link"]
+            self.assertEqual((link["note"], link["reading"], link["fav"], link["tags"]), want, note)
+        # the phone sends the note in a second step, and an ordinary one takes nothing away
+        link = self.call("/api/links", {"url": "https://a.com/0", "note": "read twice #calls"}, token=self.token)[1]["link"]
+        self.assertEqual((link["note"], link["reading"], link["tags"]), ("great opener\nread twice", "later", ["sales", "calls"]))
+        # the extension can say that it has been read
+        got = self.call("/api/links", {"url": "https://a.com/0", "reading": "read"}, token=self.token)[1]["link"]
+        self.assertEqual(got["reading"], "read")
+
+    def test_a_tag_can_be_renamed_joined_and_removed(self):
+        for n, tags in enumerate((["sale"], ["sales", "sale"], ["other"])):
+            self.save(f"https://a.com/{n}", tags=tags)
+        tags = lambda: sorted(x["tags"] for x in self.call("/api/links")[1]["links"])
+        self.assertEqual(self.call("/api/tags", {"tag": "sale", "name": "Sales"})[1], {"tag": "sales"})
+        self.assertEqual(tags(), [["other"], ["sales"], ["sales"]])
+        self.assertEqual(self.call("/api/tags", {"tag": "sales", "name": " "})[0], 400)
+        self.assertEqual(self.call("/api/tags", {"tag": "sales", "remove": True}, token=self.token)[0], 401)
+        self.assertEqual(self.call("/api/tags", {"tag": "sales", "remove": True})[0], 200)
+        self.assertEqual(tags(), [[], [], ["other"]])
+
+    def test_a_library_from_the_first_version_keeps_its_links(self):
+        old, server.DATA = server.DATA, Path(tempfile.mkdtemp())
+        try:
+            c = sqlite3.connect(server.DATA / "muninn.db")
+            c.execute("""CREATE TABLE links(id INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT NOT NULL, url TEXT NOT NULL,
+                title TEXT NOT NULL DEFAULT '', descr TEXT NOT NULL DEFAULT '', note TEXT NOT NULL DEFAULT '', via TEXT NOT NULL DEFAULT '',
+                radar INTEGER NOT NULL DEFAULT 0, image TEXT NOT NULL DEFAULT '', ratio REAL NOT NULL DEFAULT 0,
+                status TEXT NOT NULL DEFAULT 'pending', tries INTEGER NOT NULL DEFAULT 0, added REAL NOT NULL, removed REAL)""")
+            c.execute("INSERT INTO links(key,url,note,status,added) VALUES('a.com/','https://a.com/','kept #as is','read',5)")
+            c.commit()
+            c.close()
+            for _ in range(2):
+                c = server.db()
+                [link] = server.all_links(c)
+                c.close()
+                self.assertEqual((link["note"], link["status"], link["reading"], link["fav"], link["tags"]), ("kept #as is", "read", "", False, []))
+        finally:
+            server.DATA = old
+
     def test_an_unchanged_library_answers_short(self):
         rev = self.call("/api/links")[1]["rev"]
         self.assertEqual(self.call(f"/api/links?rev={rev}")[1], {"rev": rev, "same": True, "radar": False})
@@ -323,23 +384,24 @@ class App(Running):
 class Shortcut(Running):
     """Plays the iPhone Shortcut's own steps against the real server, the way Shortcuts would."""
 
-    def play(self, shared, note, key):
-        """note None: the question is closed without an answer. Returns what the notification says, if there is one."""
+    def play(self, shared, note, key, links=None):
+        """note None: the question is closed without an answer. links: what Shortcuts finds in it. Returns what the notification says, if there is one."""
         known, skip = {}, False
-        flow = plistlib.loads(plistlib.dumps(make.workflow()))
-        for asks, told in zip(flow["WFWorkflowImportQuestions"], [self.base + "/", key], strict=True):
+        flow = plistlib.loads(plistlib.dumps(make.workflow(self.base + "/")))
+        for asks, told in zip(flow["WFWorkflowImportQuestions"], [key], strict=True):
             flow["WFWorkflowActions"][asks["ActionIndex"]]["WFWorkflowActionParameters"][asks["ParameterKey"]] = told
+
+        def look(var):
+            return shared if var["Type"] == "ExtensionInput" else known[var["OutputUUID"]]
 
         def read(part):
             value = part["Value"]
             if part["WFSerializationType"] == "WFTextTokenAttachment":
-                return shared if value["Type"] == "ExtensionInput" else known[value["OutputUUID"]]
+                return look(value)
             said = value["string"]
-            for place, var in value.get("attachmentsByRange", {}).items():
-                at = int(place[1:].split(",")[0])
-                self.assertEqual(said[at], make.GAP)
-                said = said[:at] + str(known[var["OutputUUID"]]) + said[at + 1:]
-            return said
+            places = {int(place[1:].split(",")[0]): var for place, var in value.get("attachmentsByRange", {}).items()}
+            self.assertEqual(sorted(places), [i for i, letter in enumerate(said) if letter == make.GAP])
+            return "".join(str(look(places[i])) if i in places else letter for i, letter in enumerate(said))
 
         def table(part):
             return {read(r["WFKey"]): read(r["WFValue"]) for r in part["Value"]["WFDictionaryFieldValueItems"]}
@@ -353,10 +415,12 @@ class Shortcut(Running):
                 continue
             elif kind == "gettext":
                 out = given["WFTextActionText"]
+            elif kind == "detect.text":
+                out = read(given["WFInput"])
             elif kind == "detect.link":
-                out = "\n".join(w for w in read(given["WFInput"]).split() if w.startswith("http"))
+                out = "\n".join(links if links is not None else [w for w in read(given["WFInput"]).split() if w.startswith("http")])
             elif kind == "downloadurl":
-                self.assertEqual(read(given["WFURL"]), self.base + "/api/links")
+                self.assertEqual(given["WFURL"], self.base + "/api/links")
                 key = table(given["WFHTTPHeaders"])["Authorization"].removeprefix("Bearer ")
                 out = self.call("/api/links", table(given["WFJSONValues"]), token=key)[1]
             elif kind == "getvalueforkey":
@@ -383,15 +447,23 @@ class Shortcut(Running):
         self.play("https://example.com/b", "", self.token)
         self.assertEqual(sorted(self.kept()), [("https://example.com/a", ""), ("https://example.com/b", "")])
 
+    def test_a_link_that_shortcuts_misses_is_still_saved(self):
+        self.assertIsNone(self.play("Look at this post https://x.com/a/status/1?s=46", "", self.token, links=[]))
+        self.assertIsNone(self.play("A page", "", self.token, links=["https://example.com/behind-the-words"]))
+        self.assertEqual(len(self.kept()), 2)
+
     def test_says_why_nothing_was_saved(self):
-        self.assertEqual(self.play("https://example.com/a", "x", "wrong"), "That key does not work. Make a new one in Muninn.")
-        self.assertIn("not a web address", self.play("no link here", "x", self.token))
+        self.assertIn("That key does not work. Make a new one in Muninn.", self.play("https://example.com/a", "x", "wrong"))
+        said = self.play("no link here", "x", self.token)
+        self.assertIn("not a web address", said)
+        self.assertIn("What arrived: no link here", said)
         self.assertEqual(self.kept(), [])
 
-    def test_holds_no_address_and_no_key(self):
-        flow = plistlib.dumps(make.workflow()).decode()
-        self.assertNotIn("https://", flow.replace("http://www.apple.com", ""))
-        self.assertEqual([a["WFWorkflowActionParameters"]["WFTextActionText"] for a in make.workflow()["WFWorkflowActions"][:2]], ["", ""])
+    def test_holds_the_address_and_no_key(self):
+        first, *rest = make.workflow("https://example.com/links")["WFWorkflowActions"]
+        self.assertEqual(first["WFWorkflowActionParameters"]["WFTextActionText"], "")
+        urls = [a["WFWorkflowActionParameters"]["WFURL"] for a in rest if "WFURL" in a["WFWorkflowActionParameters"]]
+        self.assertEqual(urls, ["https://example.com/links/api/links"] * 2)
 
 
 class Fetching(unittest.TestCase):

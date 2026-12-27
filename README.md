@@ -5,7 +5,7 @@
 A personal library of links worth keeping, on a server of your own. Save a link from the phone, the browser or the page itself, and find it
 again by title, description, address or your own note. The newest 48 links are the flight feathers of a raven.
 
-Python standard library and SQLite on the server, plain HTML, CSS and JavaScript in the browser. Nothing to build.
+Python standard library and SQLite on the server, plain HTML, CSS and JavaScript in the browser. Nothing to build. What is new in each version is in [CHANGELOG.md](CHANGELOG.md).
 
 ## Run it here
 
@@ -30,12 +30,29 @@ last ten minutes. It cannot read the library.
 The answer comes at once, `{"link": {...}, "already": false}`, and the page is read afterwards. Saving the same page
 twice never makes a second copy. A new note is added to the old one.
 
+## Tags, reading and favorites
+
+| Tags | Reading |
+| --- | --- |
+| ![Each tag is a block of colour with the number of its links](docs/tags.jpg) | ![A list of links to read, with a ring to tick beside each](docs/reading.jpg) |
+
+A link can have tags, can be marked To read or Read, and can be a favorite. The Reading screen lists what waits and what is
+done, to tick off. On the wall, Select marks or tags several links at once. The Tags page shows every tag as a block, the
+bigger the more links it holds. Renaming a tag to one that exists joins the two.
+
+The row of tags above the wall and above the Reading list filters them. Two tags show the links that have either one, and
+Favorites keeps only the favorites among those. Press a tag again to take it off.
+
+They can be typed in the note, on the phone too: `#sales` becomes a tag, `#later` or `#read` says where you are with it, and
+`#fav` makes it a favorite. Those at the end leave the note. In a request, `tags` is a list that adds to the tags the link
+has, `reading` is `later`, `read` or empty, and `fav` is true or false. Search finds tags as well.
+
 ## The browser extension
 
     python3 extension/pack.py        # writes dist/muninn-extension/ and a zip of it
 
 In Chrome, Brave, Edge or another Chromium browser: open `chrome://extensions`, turn on Developer mode, choose
-Load unpacked and pick `dist/muninn-extension`. A page opens and asks for the address of your library and a key.
+Load unpacked and pick `dist/muninn-extension`. A page opens and asks for a key.
 
 Pressing the raven, or Alt+M, keeps the page at once with its title and description. The note is optional and is saved
 even if the popup just closes. Right-click keeps a link without opening it. If the library cannot be reached, links and
@@ -43,11 +60,12 @@ notes wait in the browser and are sent later. The number on the raven says how m
 
 ## The iPhone Shortcut
 
-    python3 shortcut/make.py Muninn-unsigned.shortcut
+    python3 shortcut/make.py Muninn-unsigned.shortcut https://example.com/muninn/    # the address of your library
     shortcuts sign --mode anyone --input Muninn-unsigned.shortcut --output Muninn.shortcut    # on a Mac
 
-Opening the signed file adds it and asks for the address of your library and a key. It then sits in the share sheet of every app. The link is saved
-first and the note is asked after, so closing the question loses nothing. Run without sharing, it takes the copied link.
+Opening the signed file adds it and asks for a key. It then sits in the share sheet of every app. The link is saved
+first and the note is asked after, so closing the question loses nothing. Run without sharing, it takes the copied link. When nothing
+could be saved, the notification shows what the app handed over.
 
 ## What is read from each place
 
