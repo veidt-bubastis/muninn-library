@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Muninn, a library for links</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="description" content="Keep the links you read and liked, from your browser or your phone, and find them again by half a word.">
+<meta name="theme-color" content="#ff6f4d">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="preload" href="mona-sans.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="base.css">
+<link rel="stylesheet" href="home.css">
+<script type="module" src="home.js"></script>
+</head>
+<body>
+<canvas id="c" aria-hidden="true"></canvas>
+<header>
+ <a id="logo" href="#top"><svg viewBox="9 3 64 62" aria-hidden="true"><g transform="rotate(-9 38 34)"><path fill="currentColor" d="M12 63C9 42 13 21 26.500 12.500 34 7.900 42 8.400 47.500 12.300 56.500 12 65.500 16 70.200 24.200 70.700 25.200 70.600 26 69.900 26.600 63.500 26.200 57.500 27.400 51.800 29.600 47.500 31.200 46.300 34 47.200 38 48.600 44.500 47.500 51 43.500 57.500 37 52.800 30 52.500 24 56 19.500 58.500 15.500 61 12 63Z"/><path fill="var(--g)" d="M47.500 24.200C53 22.700 58.500 22.600 63.500 23.800 58.500 23.700 53.500 24.200 47.800 25.600Z"/><circle cx="41.300" cy="18.200" r="2.300" fill="var(--g)"/></g></svg><span>Muninn</span></a>
+ <a class="txt" href="app">Open the library</a>
+</header>
+<main>
+ <section id="top"><div class="in">
+  <h1 class="wide">Muninn</h1>
+  <div class="base"><p class="lead">Keep the links you read and liked. Each one becomes a feather in the raven's wing.</p>
+  <div class="acts"><a class="pill" href="app">Open the library</a><button class="txt" id="fly" type="button">Make it fly</button><a class="txt" href="https://github.com/veidt-bubastis/muninn-library">Get the code</a></div></div>
+ </div></section>
+
+ <section id="save"><div class="in">
+  <h2 class="wide">Press the raven and it's kept</h2>
+  <p class="lead">In the browser, one click keeps the page you are on, with its title and description. On the iPhone, share from any app and choose Muninn.</p>
+  <p>It saves first and asks why after. Write a few words or close the question. The link is already in the library.</p>
+  <p id="caught" aria-hidden="true"><b></b><span></span></p>
+ </div></section>
+
+ <section id="find"><div class="in">
+  <h2 class="wide">Find it by half a word</h2>
+  <p class="lead">Search reads titles, descriptions, addresses and your own notes. Links that don't match fall from the wing.</p>
+  <form id="try" role="search"><label for="q">Try it on 16 example links</label><input id="q" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="Type memory, sell or birds"></form>
+  <div id="hits" role="status"></div>
+ </div></section>
+
+ <section id="feather"><div class="in">
+  <h2 class="wide">Every address has its own feather</h2>
+  <p class="lead">The address draws the shape and the pattern, so a link looks the same every time you meet it.</p>
+  <form id="draw" novalidate><label for="u">Paste any address to see its feather</label><input id="u" type="text" inputmode="url" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="https://"></form>
+  <div class="acts"><button class="pill" id="next" type="button">Show me another</button></div>
+  <p>It is drawn in your browser. The address is not sent anywhere.</p>
+ </div></section>
+
+ <section id="reads"><div class="in">
+  <h2 class="wide">What it can read</h2>
+  <dl>
+   <div><dt class="wide">Web pages</dt><dd>The title, the description and the page's own picture.</dd></div>
+   <div><dt class="wide">X</dt><dd>The text of the post and who wrote it.</dd></div>
+   <div><dt class="wide">LinkedIn</dt><dd>The first words and the author, when the address carries them. LinkedIn does not allow automatic reading.</dd></div>
+   <div><dt class="wide">Instagram</dt><dd>Only the address. Meta does not allow keeping captions, so your note is what search will find.</dd></div>
+  </dl>
+ </div></section>
+
+ <section id="yours"><div class="in">
+  <h2 class="wide">It lives on your own server</h2>
+  <p class="lead">Muninn is one small program and one folder of data. The library opens with your password. The keys on your phone and browser can save a link, but they can't read the library.</p>
+  <p>The code is open and free to use. If you have no server, the guide shows how to rent a small one for about US$2 a month.</p>
+  <p>In Norse myth, Odin has two ravens that fly over the world every day. He worries most that Muninn won't come back. The name comes from the word for memory.</p>
+  <div class="acts"><a class="pill" href="https://github.com/veidt-bubastis/muninn-library">Get the code</a><a class="txt" href="app">Open the library</a></div>
+ </div></section>
+</main>
+</body>
+</html>

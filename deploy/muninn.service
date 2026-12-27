@@ -1,0 +1,37 @@
+[Unit]
+Description=muninn link library
+After=network.target
+
+[Service]
+# a user of its own, which owns nothing on this machine except /var/lib/muninn
+User=muninn
+Group=muninn
+StateDirectory=muninn
+StateDirectoryMode=0700
+UMask=0077
+WorkingDirectory=/opt/muninn
+Environment=MUNINN_DATA=/var/lib/muninn
+Environment=MUNINN_PORT=7079
+# who is signing in, as Caddy or nginx tells it. Behind Cloudflare this is Cf-Connecting-Ip
+Environment=MUNINN_IP_HEADER=X-Forwarded-For
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/usr/bin/python3 /opt/muninn/server.py serve
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+CapabilityBoundingSet=
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectProc=invisible
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictNamespaces=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

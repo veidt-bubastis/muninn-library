@@ -1,0 +1,98 @@
+# Muninn
+
+![Muninn: a raven made of grains, with one feather for each link](docs/muninn.jpg)
+
+A personal library of links worth keeping, on a server of your own. Save a link from the phone, the browser or the page itself, and find it
+again by title, description, address or your own note. The newest 48 links are the flight feathers of a raven.
+
+Python standard library and SQLite on the server, plain HTML, CSS and JavaScript in the browser. Nothing to build.
+
+## Run it here
+
+    MUNINN_INSECURE=1 python3 server.py serve
+    python3 server.py setup you@example.com    # prints a one-time link for choosing the password
+
+`MUNINN_INSECURE=1` lets the sign-in cookie work without https, so use it only on your own machine.
+[deploy/README.md](deploy/README.md) puts it on the internet, so that your phone can reach it: on a host that runs it for
+you, in Docker, or on a server you already have.
+
+## Save a link from anywhere
+
+Make a key on the page (Connect a phone or browser). It comes with the address of your library:
+
+    curl https://example.com/muninn/api/links -H "Authorization: Bearer $MUNINN_KEY" \
+      -d '{"url": "https://example.com/post", "note": "why it matters"}'
+
+`url` can also be a sentence with a link in it, which is what phones often share. `title` and `desc` are optional: a
+browser that already has the page open can send them. A key can save links, and take back a link it saved in the
+last ten minutes. It cannot read the library.
+
+The answer comes at once, `{"link": {...}, "already": false}`, and the page is read afterwards. Saving the same page
+twice never makes a second copy. A new note is added to the old one.
+
+## The browser extension
+
+    python3 extension/pack.py        # writes dist/muninn-extension/ and a zip of it
+
+In Chrome, Brave, Edge or another Chromium browser: open `chrome://extensions`, turn on Developer mode, choose
+Load unpacked and pick `dist/muninn-extension`. A page opens and asks for the address of your library and a key.
+
+Pressing the raven, or Alt+M, keeps the page at once with its title and description. The note is optional and is saved
+even if the popup just closes. Right-click keeps a link without opening it. If the library cannot be reached, links and
+notes wait in the browser and are sent later. The number on the raven says how many are waiting.
+
+## The iPhone Shortcut
+
+    python3 shortcut/make.py Muninn-unsigned.shortcut
+    shortcuts sign --mode anyone --input Muninn-unsigned.shortcut --output Muninn.shortcut    # on a Mac
+
+Opening the signed file adds it and asks for the address of your library and a key. It then sits in the share sheet of every app. The link is saved
+first and the note is asked after, so closing the question loses nothing. Run without sharing, it takes the copied link.
+
+## What is read from each place
+
+| Link | Title and description | Picture |
+| --- | --- | --- |
+| Web page | its own title and meta description | the one it offers for sharing. If the whole site shares one, the first big picture in the page |
+| X post | the text and the author, from X's public reader (`publish.x.com/oembed`) | none |
+| Instagram | nothing: Meta does not allow keeping it | none |
+| LinkedIn | the first words and the author when the address carries them. LinkedIn is never contacted | none |
+
+A link without a picture gets a feather and colours of its own, always the same ones.
+
+## Files
+
+    server.py         storage, sign-in, page reader, HTTP
+    web/library.js    what a link is, and how the page talks to the server
+    web/raven.js      the raven's shape and its shaders
+    web/app.html, app.js    the library, at /app: the screens and everything that moves
+    web/index.html, home.js the front page, which anyone can open
+    extension/        the browser extension, which shares raven.js and library.js with the page
+    shortcut/make.py  writes the iPhone Shortcut
+    Dockerfile, fly.toml    the container, and its settings for Fly.io
+    web/mona-sans.*   the typeface (SIL Open Font License)
+
+## Settings
+
+| Variable | What it does | If not set |
+| --- | --- | --- |
+| `MUNINN_DATA` | the folder with the links and the pictures | `data`, next to `server.py` |
+| `MUNINN_URL` | the address people open, for the link that sets the password | the local address |
+| `MUNINN_BASE` | the part of the address after the domain | `/muninn` (nothing in the container) |
+| `MUNINN_HOST`, `MUNINN_PORT` | where it listens | `127.0.0.1`, `7079` |
+| `MUNINN_EMAIL` | the login. The link for choosing a password is in the log until there is one | use `server.py setup` |
+| `MUNINN_IP_HEADER` | the header where your proxy writes the visitor's address, for counting wrong passwords | everyone counts as one |
+| `MUNINN_INSECURE` | `1` lets the sign-in work without https, on your own machine | https only |
+| `MUNINN_RADAR` | `1` shows a "Mark for Radar" button, a mark for links to send on elsewhere | hidden |
+
+## Tests
+
+    python3 -m unittest test_muninn
+    cd verify && npm ci && npx playwright install chromium && node run.js && node extension.js
+
+The second line drives the real page in a browser, on a desktop and on a phone screen, and then the extension. `python3 verify/serve.py 7079`
+starts the same server alone, with a made-up web to read from.
+
+## Licence
+
+MIT, see [LICENSE](LICENSE). The typeface, Mona Sans, has its own licence in `web/mona-sans-LICENSE.txt`.

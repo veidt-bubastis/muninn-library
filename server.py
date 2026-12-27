@@ -1,0 +1,955 @@
+#!/usr/bin/env python3
+"""muninn: a personal library of saved links. Standard library only, Python 3.9+.
+
+  server.py setup you@example.com  print a one-time link for choosing the password of that login
+  server.py setup                  the same for the current login, when the password is lost
+  server.py token iphone           make a save token for a phone, an extension or a script (shown once)
+  server.py revoke iphone
+  server.py serve [--port 7079]
+  server.py backup FILE
+
+Data lives in $MUNINN_DATA (default ./data).
+"""
+import argparse
+import hashlib
+import hmac
+import http.client
+import ipaddress
+import json
+import os
+import queue
+import re
+import secrets
+import signal
+import socket
+import sqlite3
+import ssl
+import struct
+import sys
+import threading
+import time
+import traceback
+from html.parser import HTMLParser
+from http.cookies import SimpleCookie
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, quote, unquote, unquote_plus, urljoin, urlsplit, urlunsplit
+
+ROOT = Path(__file__).resolve().parent
+WEB = ROOT / "web"
+DATA = Path(os.environ.get("MUNINN_DATA", ROOT / "data"))
+BASE = os.environ.get("MUNINN_BASE", "/muninn").rstrip("/")
+RADAR = os.environ.get("MUNINN_RADAR") == "1"  # shows the "Mark for Radar" button, for a second place to send links to
+SECURE_COOKIE = os.environ.get("MUNINN_INSECURE") != "1"
+IP_HEADER = os.environ.get("MUNINN_IP_HEADER", "")  # where the proxy in front writes the visitor's address
+SESSION_DAYS = 90
+SETUP_DAYS = 7
+UNDO_SECONDS = 600
+MIN_PW = 10
+MAX_BODY = 200_000
+MAX_PAGE = 3_000_000
+MAX_IMAGE = 8_000_000
+USER_AGENT = "Mozilla/5.0 (compatible; Muninn/1.0)"
+LOCK = threading.RLock()
+
+
+class Bad(Exception):
+    def __init__(self, msg, code=400):
+        super().__init__(msg)
+        self.code = code
+
+
+# ---------- storage ----------
+
+def db():
+    DATA.mkdir(parents=True, exist_ok=True)
+    os.chmod(DATA, 0o700)
+    c = sqlite3.connect(DATA / "muninn.db", timeout=20)
+    c.row_factory = sqlite3.Row
+    c.executescript(
+        """
+        PRAGMA journal_mode=WAL;
+        CREATE TABLE IF NOT EXISTS links(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            key TEXT NOT NULL,                    -- one spelling per page, see canonical()
+            url TEXT NOT NULL,
+            title TEXT NOT NULL DEFAULT '',
+            descr TEXT NOT NULL DEFAULT '',
+            note TEXT NOT NULL DEFAULT '',
+            via TEXT NOT NULL DEFAULT '',
+            radar INTEGER NOT NULL DEFAULT 0,
+            image TEXT NOT NULL DEFAULT '',       -- file name in images/
+            ratio REAL NOT NULL DEFAULT 0,        -- width / height
+            status TEXT NOT NULL DEFAULT 'pending',  -- pending, read, unread
+            tries INTEGER NOT NULL DEFAULT 0,
+            added REAL NOT NULL,
+            removed REAL
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS links_key ON links(key);
+        CREATE TABLE IF NOT EXISTS sessions(hash TEXT PRIMARY KEY, expires REAL);
+        CREATE TABLE IF NOT EXISTS tokens(hash TEXT PRIMARY KEY, name TEXT UNIQUE, created REAL, used REAL);
+        CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT);
+        """
+    )
+    return c
+
+
+def meta(c, key, default=""):
+    row = c.execute("SELECT v FROM meta WHERE k=?", (key,)).fetchone()
+    return row["v"] if row else default
+
+
+def set_meta(c, key, value):
+    c.execute("INSERT INTO meta VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", (key, str(value)))
+
+
+def bump(c):
+    """Every change moves the revision, so an open page can ask cheaply whether anything is new."""
+    set_meta(c, "rev", int(meta(c, "rev", "0")) + 1)
+
+
+# ---------- passwords and tokens ----------
+
+def hash_pw(pw, salt=None):
+    salt = salt or secrets.token_hex(16)
+    return f"{salt}${hashlib.pbkdf2_hmac('sha256', pw.encode(), bytes.fromhex(salt), 310_000).hex()}"
+
+
+def check_pw(pw, stored):
+    return bool(stored) and hmac.compare_digest(hash_pw(pw, stored.split("$")[0]), stored)
+
+
+def digest(token):
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def set_password(c, pw):
+    if not MIN_PW <= len(pw) <= 200:
+        raise Bad(f"Use at least {MIN_PW} characters.")
+    set_meta(c, "password", hash_pw(pw))
+    c.execute("DELETE FROM sessions")
+    c.commit()
+
+
+def new_setup(c, login=""):
+    login = login.strip().lower() or meta(c, "login")
+    if not re.fullmatch(r"[^\s@/]+@[^\s@/]+", login):
+        raise Bad("Say which email signs in: server.py setup you@example.com")
+    set_meta(c, "login", login)
+    token = secrets.token_urlsafe(32)
+    set_meta(c, "setup", f"{digest(token)} {time.time() + SETUP_DAYS * 86400}")
+    c.commit()
+    return token
+
+
+def use_setup(c, token, pw):
+    """The link works once, and only for a password that is good enough."""
+    known, _, expires = meta(c, "setup").partition(" ")
+    if not known or not hmac.compare_digest(known, digest(token)) or float(expires) < time.time():
+        raise Bad("This link has expired or was already used. Make a new one on the server.", 410)
+    set_password(c, pw)
+    c.execute("DELETE FROM meta WHERE k='setup'")
+    c.commit()
+
+
+def token_name(name):
+    name = re.sub(r"\s+", " ", str(name or "")).strip()
+    if not 1 <= len(name) <= 40:
+        raise Bad("Give the connection a short name, such as iPhone.")
+    return name
+
+
+def new_token(c, name):
+    name = token_name(name)
+    if c.execute("SELECT 1 FROM tokens WHERE name=?", (name,)).fetchone():
+        raise Bad("There is already a connection with that name.")
+    token = "muninn_" + secrets.token_urlsafe(32)
+    c.execute("INSERT INTO tokens VALUES(?,?,?,NULL)", (digest(token), name, time.time()))
+    c.commit()
+    return token
+
+
+# ---------- addresses ----------
+
+# Dropped from the saved address: these say how a link was shared, never which page it is.
+TRACKING = re.compile(r"^(utm_.*|fbclid|gclid|dclid|msclkid|mc_cid|mc_eid|_hsenc|_hsmi|hsctatracking|mkt_tok|igsh|igshid"
+                      r"|ref_src|ref_url|trk|trackingid|rcm|si)$", re.I)
+SHORTENERS = {"t.co", "bit.ly", "lnkd.in", "buff.ly", "tinyurl.com", "ow.ly", "goo.gl"}
+
+
+def first_url(text):
+    """The first web address in whatever was shared. Phones often send a sentence with the link inside."""
+    text = str(text or "").strip()
+    found = re.search(r"https?://[^\s<>\"']+", text, re.I)
+    if found:
+        url = found.group(0)
+        # punctuation that belongs to the sentence, not to the address
+        while url and (url[-1] in ".,;:!?" or (url[-1] == ")" and url.count(")") > url.count("("))):
+            url = url[:-1]
+        return url
+    if re.fullmatch(r"[\w-]+(\.[\w-]+)+(/\S*)?", text):
+        return "https://" + text
+    raise Bad("That is not a web address. Send the full link.")
+
+
+def host_of(url):
+    host = (urlsplit(url).hostname or "").lower()
+    return host[4:] if host.startswith("www.") else host
+
+
+def clean_url(url):
+    if len(url) > 4000:
+        raise Bad("That address is too long.")
+    try:
+        p = urlsplit(url)
+        port = p.port
+    except ValueError:
+        raise Bad("That is not a web address. Send the full link.")
+    if p.scheme.lower() not in ("http", "https") or not p.hostname or "." not in p.hostname or p.username or p.password:
+        raise Bad("That is not a web address. Send the full link.")
+    host = p.hostname.lower()
+    query = "&".join(q for q in p.query.split("&") if q and not TRACKING.match(unquote_plus(q.split("=")[0])))
+    path, fragment = p.path or "/", p.fragment
+    bare = host[4:] if host.startswith("www.") else host
+    if bare in ("twitter.com", "mobile.twitter.com", "x.com", "mobile.x.com") and re.search(r"/status/\d+", path):
+        host, query, fragment = "x.com", "", ""
+        path = re.match(r".*?/status/\d+", path).group(0)
+    elif bare in ("instagram.com", "linkedin.com") or bare.endswith(".linkedin.com"):
+        query = ""
+    if fragment.startswith(":~:"):
+        fragment = ""
+    netloc = host if port in (None, 80, 443) else f"{host}:{port}"
+    return urlunsplit((p.scheme.lower(), netloc, path, query, fragment))
+
+
+def canonical(url):
+    """One spelling per page, so the same link saved twice is recognised."""
+    p = urlsplit(url)
+    path = re.sub(r"/{2,}", "/", p.path).rstrip("/")
+    query = "&".join(sorted(q for q in p.query.split("&") if q))
+    port = f":{p.port}" if p.port not in (None, 80, 443) else ""
+    # a fragment only names a different page in apps that route with it
+    route = "#" + p.fragment if p.fragment.startswith(("/", "!")) else ""
+    return host_of(url) + port + path + ("?" + query if query else "") + route
+
+
+# ---------- fetching, only from public addresses ----------
+
+def blocked_ip(addr):
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped:
+        addr = addr.ipv4_mapped
+    return bool(not addr.is_global or addr.is_multicast or addr.is_reserved)
+
+
+def public_addrs(host, port):
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except (OSError, UnicodeError):
+        raise Bad("could not find that site")
+    found = []
+    for info in infos:
+        ip = str(info[4][0]).split("%", 1)[0]
+        if blocked_ip(ipaddress.ip_address(ip)):
+            raise Bad("that address is not allowed")
+        if ip not in found:
+            found.append(ip)
+    return found
+
+
+def open_public(url, accept):
+    """One request, no redirects. The socket goes to an address that was checked, not to whatever DNS says next."""
+    p = urlsplit(url)
+    if p.scheme not in ("http", "https") or not p.hostname or p.username or p.password or p.port not in (None, 80, 443):
+        raise Bad("that address is not allowed")
+    port = p.port or (443 if p.scheme == "https" else 80)
+    path = quote(p.path or "/", safe="/%:@!$&'()*+,;=~-._") + ("?" + quote(p.query, safe="/%:@!$&'()*+,;=~-._?") if p.query else "")
+    last = None
+    for ip in public_addrs(p.hostname, port):
+        conn = http.client.HTTPConnection(p.hostname, port, timeout=12)
+        try:
+            sock = socket.create_connection((ip, port), 12)
+            conn.sock = ssl.create_default_context().wrap_socket(sock, server_hostname=p.hostname) if p.scheme == "https" else sock
+            conn.request("GET", path, headers={"User-Agent": USER_AGENT, "Accept": accept, "Accept-Encoding": "identity",
+                                               "Accept-Language": "en,pt-BR;q=0.8,*;q=0.5"})
+            return conn, conn.getresponse()
+        except OSError as err:
+            conn.close()
+            last = err
+    raise Bad("could not reach that site") from last
+
+
+def fetch(url, limit, accept="text/html,application/xhtml+xml,*/*;q=0.5", cut=False):
+    """(final address, content type, bytes). Each redirect is checked again. `cut` keeps the start of a long page."""
+    deadline = time.time() + 25
+    for _ in range(6):
+        conn, resp = open_public(url, accept)
+        try:
+            if resp.status in (301, 302, 303, 307, 308):
+                url = urljoin(url, (resp.getheader("Location") or "").strip())
+                continue
+            if resp.status != 200:
+                raise Bad(f"the site answered {resp.status}")
+            data = bytearray()
+            while len(data) <= limit:
+                chunk = resp.read(65536)
+                if not chunk:
+                    break
+                data += chunk
+                if time.time() > deadline:
+                    raise Bad("the site was too slow")
+            if len(data) > limit:
+                if not cut:
+                    raise Bad("that file is too big")
+                del data[limit:]
+            return url, resp.getheader("Content-Type") or "", bytes(data)
+        except (OSError, http.client.HTTPException) as err:
+            raise Bad("could not read that site") from err
+        finally:
+            conn.close()
+    raise Bad("too many redirects")
+
+
+# ---------- reading a page ----------
+
+class PageParser(HTMLParser):
+    """Title, description and pictures. Never keeps the page's text."""
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.meta, self.title, self.images = {}, "", []
+        self.in_title = self.done_title = False
+
+    def handle_starttag(self, tag, attrs):
+        a = {k: v or "" for k, v in attrs}
+        if tag == "meta":
+            key = (a.get("property") or a.get("name") or "").lower()
+            if key and a.get("content", "").strip():
+                self.meta.setdefault(key, a["content"].strip())
+        elif tag == "title":
+            self.in_title = not self.done_title
+        elif tag == "img" and len(self.images) < 60:
+            src = largest(a.get("srcset") or a.get("data-srcset")) or a.get("src") or ""
+            if src.startswith("data:"):
+                src = a.get("data-src") or ""
+            width = re.match(r"\d+", a.get("width", ""))
+            if src and not src.startswith("data:") and not (width and int(width.group(0)) < 300):
+                self.images.append(src)
+
+    def handle_endtag(self, tag):
+        if tag == "title" and self.in_title:
+            self.in_title, self.done_title = False, True
+
+    def handle_data(self, data):
+        if self.in_title:
+            self.title += data
+
+
+def largest(srcset):
+    best, size = "", -1.0
+    for part in re.split(r",\s+", srcset or ""):
+        bits = part.split()
+        if bits:
+            n = float(re.sub(r"[^\d.]", "", bits[1]) or 0) if len(bits) > 1 else 0.0
+            if n > size:
+                best, size = bits[0], n
+    return best
+
+
+def squash(text, limit):
+    text = re.sub(r"\s+", " ", str(text or "")).strip()
+    return text if len(text) <= limit else text[: limit - 1].rsplit(" ", 1)[0] + "…"
+
+
+def decode(data, ctype):
+    named = re.search(r"charset=[\"']?([\w-]+)", ctype, re.I) or re.search(rb"<meta[^>]+charset=[\"']?([\w-]+)", data[:4096], re.I)
+    name = named.group(1) if named else "utf-8"
+    try:
+        return data.decode(name.decode() if isinstance(name, bytes) else name, "replace")
+    except LookupError:
+        return data.decode("utf-8", "replace")
+
+
+def image_size(data):
+    """(extension, width, height) from the file's own header, or None if it is not a picture we show."""
+    if data[:8] == b"\x89PNG\r\n\x1a\n" and len(data) > 24:
+        return (".png", *struct.unpack(">II", data[16:24]))
+    if data[:6] in (b"GIF87a", b"GIF89a") and len(data) > 10:
+        return (".gif", *struct.unpack("<HH", data[6:10]))
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP" and len(data) > 30:
+        kind = data[12:16]
+        if kind == b"VP8X":
+            return ".webp", 1 + int.from_bytes(data[24:27], "little"), 1 + int.from_bytes(data[27:30], "little")
+        if kind == b"VP8 ":
+            w, h = struct.unpack("<HH", data[26:30])
+            return ".webp", w & 0x3FFF, h & 0x3FFF
+        if kind == b"VP8L":
+            bits = int.from_bytes(data[21:25], "little")
+            return ".webp", 1 + (bits & 0x3FFF), 1 + ((bits >> 14) & 0x3FFF)
+    if data[:2] == b"\xff\xd8":
+        i = 2
+        while i + 9 < len(data):
+            if data[i] != 0xFF:
+                i += 1
+                continue
+            mark = data[i + 1]
+            if mark == 0xFF or mark == 0x01 or 0xD0 <= mark <= 0xD8:
+                i += 1 if mark == 0xFF else 2
+            elif 0xC0 <= mark <= 0xCF and mark not in (0xC4, 0xC8, 0xCC):
+                h, w = struct.unpack(">HH", data[i + 5:i + 9])
+                return ".jpg", w, h
+            else:
+                i += 2 + struct.unpack(">H", data[i + 2:i + 4])[0]
+    return None
+
+
+def keep_image(src):
+    """Download one picture. (file name, ratio), or None when it is missing, tiny or an odd shape."""
+    try:
+        _, _, data = fetch(src, MAX_IMAGE, "image/webp,image/png,image/jpeg,image/gif;q=0.9")
+    except Bad:
+        return None
+    size = image_size(data)
+    if not size or size[1] < 300 or size[2] < 150 or not 0.35 <= size[1] / size[2] <= 3.2:
+        return None
+    folder = DATA / "images"
+    folder.mkdir(mode=0o700, exist_ok=True)
+    name = hashlib.sha256(data).hexdigest()[:32] + size[0]
+    if not (folder / name).exists():
+        part = folder / (name + "." + secrets.token_hex(4) + ".part")
+        part.write_bytes(data)
+        os.replace(part, folder / name)
+    return name, round(size[1] / size[2], 3)
+
+
+def source_of(url):
+    host = host_of(url)
+    if host == "x.com" and "/status/" in url:
+        return "x"
+    if host == "instagram.com" or host.endswith(".instagram.com"):
+        return "instagram"
+    if host == "linkedin.com" or host.endswith(".linkedin.com"):
+        return "linkedin"
+    return "web"
+
+
+def read_x(url):
+    """X offers a public reader for single posts: the text and who wrote it, no account needed."""
+    _, _, data = fetch("https://publish.x.com/oembed?omit_script=1&dnt=true&url=" + quote(url, safe=""), 200_000, "application/json")
+    try:
+        post = json.loads(data)
+        body = re.search(r"<p[^>]*>(.*?)</p>", post["html"], re.S).group(1)
+    except (ValueError, KeyError, TypeError, AttributeError):
+        raise Bad("could not read that post")
+    p = PageParser()
+    p.in_title = True  # collect the paragraph's text, tags dropped
+    p.feed(re.sub(r"<br\s*/?>", " ", body))
+    p.close()
+    text = squash(re.sub(r"(https://t\.co/\w+|pic\.twitter\.com/\w+)", " ", p.title), 400)
+    author = squash(post.get("author_name"), 80)
+    return {"title": text or f"Post by {author}", "descr": f"{author} on X" if author else ""}
+
+
+def read_linkedin(url):
+    """LinkedIn asks not to be read by programs. Its share addresses often carry the author and the first words."""
+    m = re.match(r"/posts/([^/_]+)_(.*?)-?(?:activity|share|ugcpost)-\d+", unquote(urlsplit(url).path), re.I)
+    if not m:
+        return {"title": "", "descr": ""}
+    words = squash(m.group(2).replace("-", " "), 200)
+    return {"title": words[:1].upper() + words[1:], "descr": f"{m.group(1)} on LinkedIn"}
+
+
+def read_web(url):
+    final, ctype, data = fetch(url, MAX_PAGE, cut=True)
+    if image_size(data):
+        return {"final": final, "title": "", "descr": "", "share": final, "images": []}
+    if "html" not in ctype.lower() and b"<html" not in data[:2000].lower():
+        return {"final": final, "title": "", "descr": "", "share": "", "images": []}
+    p = PageParser()
+    p.feed(decode(data, ctype))
+    m = p.meta
+    share = m.get("og:image:secure_url") or m.get("og:image") or m.get("og:image:url") or m.get("twitter:image") or m.get("twitter:image:src") or ""
+    images = []
+    for src in p.images:
+        src = urljoin(final, src)
+        if src not in images:
+            images.append(src)
+    title = squash(m.get("og:title") or m.get("twitter:title") or p.title, 300)
+    if m.get("og:site_name"):  # "An essay | The Site" says the site twice, since the address is shown anyway
+        title = re.sub(r"\s+[|·•:–—-]\s+" + re.escape(squash(m["og:site_name"], 100)) + "$", "", title) or title
+    return {"final": final, "title": title,
+            "descr": squash(m.get("og:description") or m.get("description") or m.get("twitter:description"), 600),
+            "share": urljoin(final, share) if share else "", "images": images}
+
+
+def choose_image(c, row, page):
+    """The picture a page offers for sharing, or else the first big one inside it that no other link from the site has.
+
+    Many sites offer one picture for every page. Once a second page offers it, it is remembered and passed over.
+    Returns (picked, links that were showing it and should look again)."""
+    host = host_of(row["url"])
+    known = set(json.loads(meta(c, "repeated:" + host, "[]")))
+    peers = [r for r in c.execute("SELECT id,url,image FROM links WHERE image<>'' AND id<>? AND removed IS NULL", (row["id"],))
+             if host_of(r["url"]) == host]
+    again, share = [], keep_image(page["share"]) if page["share"] else None
+    if share and share[0] not in known:
+        again = [r["id"] for r in peers if r["image"] == share[0]]
+        if not again:
+            return share, []
+        set_meta(c, "repeated:" + host, json.dumps(sorted(known | {share[0]})))
+    used = {r["image"] for r in peers} | ({share[0]} if share else set())
+    # sites with a dark theme often carry every picture twice
+    for src in [s for s in page["images"] if not re.search(r"[-_]dark\b", s)][:12]:
+        kept = keep_image(src)
+        if kept and kept[0] not in used:
+            return kept, again
+    return share, again
+
+
+def read_link(c, row):
+    """Fill in what a saved link is about. Nothing the person wrote, or the browser already sent, is replaced."""
+    kind, url = source_of(row["url"]), row["url"]
+    if kind == "instagram":
+        found = {"title": "", "descr": ""}  # Meta does not allow keeping captions
+    elif kind == "linkedin":
+        found = read_linkedin(url)
+    elif kind == "x":
+        found = read_x(url)
+    else:
+        page = found = read_web(url)
+    change = {"title": row["title"] or found["title"], "descr": row["descr"] or found["descr"], "status": "read"}
+    if kind == "x":  # the post itself, not a tab's "Name on X: ..."
+        change.update(title=found["title"], descr=found["descr"])
+    again = []
+    if kind == "web":
+        if host_of(url) in SHORTENERS:
+            real = clean_url(page["final"])
+            if not c.execute("SELECT 1 FROM links WHERE key=? AND id<>?", (canonical(real), row["id"])).fetchone():
+                url = real
+                change.update(url=url, key=canonical(url))
+        picked, again = choose_image(c, {"id": row["id"], "url": url}, page)
+        if picked:
+            change.update(image=picked[0], ratio=picked[1])
+    with LOCK:
+        c.execute(f"UPDATE links SET {','.join(k + '=?' for k in change)} WHERE id=?", (*change.values(), row["id"]))
+        bump(c)
+        c.commit()
+    return again
+
+
+class Reader(threading.Thread):
+    """Reads pages one at a time, after the save has already answered."""
+
+    def __init__(self):
+        super().__init__(daemon=True)
+        self.jobs = queue.Queue()
+
+    def add(self, link_id, wait=0):
+        if wait:
+            t = threading.Timer(wait, self.jobs.put, (link_id,))
+            t.daemon = True
+            t.start()
+        else:
+            self.jobs.put(link_id)
+
+    def run(self):
+        c = db()
+        for r in c.execute("SELECT id FROM links WHERE status='pending' AND removed IS NULL ORDER BY id").fetchall():
+            self.add(r["id"])
+        while True:
+            link_id = self.jobs.get()
+            try:
+                self.one(c, link_id)
+            except Exception:
+                c.rollback()
+                traceback.print_exc()
+            finally:
+                self.jobs.task_done()
+
+    def one(self, c, link_id):
+        row = c.execute("SELECT * FROM links WHERE id=? AND removed IS NULL", (link_id,)).fetchone()
+        if not row:
+            return
+        try:
+            for other in read_link(c, row):
+                self.add(other)
+        except Exception as err:
+            c.rollback()
+            if not isinstance(err, Bad):
+                traceback.print_exc()
+            tries = row["tries"] + 1
+            with LOCK:
+                c.execute("UPDATE links SET tries=?, status=? WHERE id=?", (tries, "unread" if tries >= 3 else row["status"], link_id))
+                bump(c)
+                c.commit()
+            if tries < 3:
+                self.add(link_id, 60 * tries)
+
+
+# ---------- links ----------
+
+def present(r):
+    return {"id": r["id"], "url": r["url"], "host": host_of(r["url"]), "title": r["title"], "desc": r["descr"], "note": r["note"],
+            "via": r["via"], "radar": bool(r["radar"]), "image": r["image"], "ratio": r["ratio"], "status": r["status"],
+            "added": int(r["added"])}
+
+
+def all_links(c):
+    return [present(r) for r in c.execute("SELECT * FROM links WHERE removed IS NULL ORDER BY added DESC, id DESC")]
+
+
+def get_link(c, link_id):
+    row = c.execute("SELECT * FROM links WHERE id=?", (link_id,)).fetchone()
+    if not row:
+        raise Bad("That link is not here any more.", 404)
+    return row
+
+
+def text(value, limit):
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise Bad("expected text")
+    return value.strip()[:limit]
+
+
+def save_link(c, body, via):
+    """Save first, read the page later. Saving the same page again never makes a second copy."""
+    url = clean_url(first_url(body.get("url") or body.get("text")))
+    note, radar = text(body.get("note"), 2000), body.get("radar") is True
+    with LOCK:
+        row = c.execute("SELECT * FROM links WHERE key=?", (canonical(url),)).fetchone()
+        already = bool(row and row["removed"] is None)
+        if already:
+            if note and note not in row["note"]:
+                note = f"{row['note']}\n{note}" if row["note"] else note
+                c.execute("UPDATE links SET note=? WHERE id=?", (note[:2000], row["id"]))
+            link_id = row["id"]
+        elif row:  # removed before: it comes back as new
+            c.execute("UPDATE links SET removed=NULL, added=?, note=?, via=?, radar=0, status='pending', tries=0 WHERE id=?",
+                      (time.time(), note or row["note"], via, row["id"]))
+            link_id = row["id"]
+        else:
+            link_id = c.execute("INSERT INTO links(key,url,title,descr,note,via,added) VALUES(?,?,?,?,?,?,?)",
+                                (canonical(url), url, squash(text(body.get("title"), 300), 300), squash(text(body.get("desc"), 600), 600),
+                                 note, via, time.time())).lastrowid
+        if radar:  # Radar needs a note, so the mark only stays with one
+            c.execute("UPDATE links SET radar=1 WHERE id=? AND note<>''", (link_id,))
+        bump(c)
+        c.commit()
+    return present(get_link(c, link_id)), already
+
+
+def may_undo(c, link_id, via):
+    """A key can take back what it has just saved itself, and nothing else."""
+    row = get_link(c, link_id)
+    return row["via"] == via and time.time() - row["added"] < UNDO_SECONDS
+
+
+def edit_link(c, link_id, body):
+    with LOCK:
+        row = get_link(c, link_id)
+        note = text(body["note"], 2000) if "note" in body else row["note"]
+        radar = body.get("radar", bool(row["radar"]))
+        if not isinstance(radar, bool):
+            raise Bad("expected true or false")
+        if radar and not note:
+            if body.get("radar"):
+                raise Bad("Radar needs a note. Write why it is worth reading.")
+            radar = False  # the note was cleared, so the mark goes with it
+        c.execute("UPDATE links SET note=?, radar=? WHERE id=?", (note, int(radar), link_id))
+        bump(c)
+        c.commit()
+    return present(get_link(c, link_id))
+
+
+def set_removed(c, link_id, gone):
+    with LOCK:
+        get_link(c, link_id)
+        c.execute("UPDATE links SET removed=? WHERE id=?", (time.time() if gone else None, link_id))
+        bump(c)
+        c.commit()
+    return present(get_link(c, link_id))
+
+
+# ---------- HTTP ----------
+
+TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
+         ".svg": "image/svg+xml", ".png": "image/png", ".jpg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp",
+         ".webmanifest": "application/manifest+json", ".woff2": "font/woff2"}
+CSP = ("default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; "
+       "base-uri 'none'; form-action 'self'")
+ATTEMPTS = {}
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "muninn"
+    sys_version = ""
+    via = None  # the connection's name for a token, "" for a signed-in browser, None for nobody
+    timeout = 60
+
+    def log_message(self, fmt, *args):
+        sys.stderr.write("%s %s\n" % (self.command, urlsplit(self.path).path))
+
+    def send(self, code, body=b"", ctype="application/json", headers=()):
+        if not isinstance(body, bytes):
+            body = json.dumps(body, ensure_ascii=False).encode()
+        self.send_response(code)
+        if self.headers.get("Authorization"):  # a key is asked for on purpose, so any page or extension that has one may use it
+            headers = [*headers, ("Access-Control-Allow-Origin", "*")]
+        cached = any(k == "Cache-Control" for k, _ in headers)
+        for k, v in [("Content-Type", ctype), ("Content-Length", str(len(body))), ("X-Content-Type-Options", "nosniff"),
+                     ("Referrer-Policy", "no-referrer"), ("Content-Security-Policy", CSP),
+                     *([] if cached else [("Cache-Control", "no-store")]), *headers]:
+            self.send_header(k, v)
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    def route(self):
+        path = unquote(urlsplit(self.path).path)
+        return path[len(BASE):] if BASE and path.startswith(BASE + "/") else path
+
+    def ip(self):
+        """Counted when someone tries passwords. Only the last address is the proxy's own word, a visitor can write the others."""
+        said = (self.headers.get_all(IP_HEADER) or [""])[-1] if IP_HEADER else ""
+        return said.split(",")[-1].strip() or self.client_address[0]
+
+    def who(self, c):
+        """Sets self.via. A token can save, and undo that. The library itself needs the password."""
+        auth = self.headers.get("Authorization", "")
+        if auth:
+            token = auth[7:] if auth[:7].lower() == "bearer " else auth
+            row = c.execute("SELECT name FROM tokens WHERE hash=?", (digest(token.strip()),)).fetchone()
+            if row:
+                c.execute("UPDATE tokens SET used=? WHERE hash=?", (time.time(), digest(token.strip())))
+                c.commit()
+                self.via = row["name"]
+            return
+        sid = SimpleCookie(self.headers.get("Cookie", "")).get("muninn_sid")
+        if sid and c.execute("SELECT 1 FROM sessions WHERE hash=? AND expires>?", (digest(sid.value), time.time())).fetchone():
+            self.via = ""
+
+    def cookie(self, value, age):
+        return ("Set-Cookie", f"muninn_sid={value}; Path={BASE or '/'}; HttpOnly; SameSite=Lax; Max-Age={age}"
+                + ("; Secure" if SECURE_COOKIE else ""))
+
+    def guarded(self, handle):
+        c = db()
+        try:
+            handle(c)
+        except Bad as err:
+            self.send(err.code, {"error": str(err)})
+        except (BrokenPipeError, ConnectionResetError, socket.timeout):
+            pass
+        except Exception:
+            traceback.print_exc()
+            self.send(500, {"error": "Something went wrong here. Try again."})
+        finally:
+            c.close()
+
+    def do_GET(self):
+        self.guarded(self.get)
+
+    def do_OPTIONS(self):
+        """Browsers ask first. Only what a request with a key needs is allowed, so cookies never cross over."""
+        self.send(204, b"", "text/plain", [("Access-Control-Allow-Origin", "*"), ("Access-Control-Allow-Methods", "POST"),
+                                           ("Access-Control-Allow-Headers", "authorization, content-type"),
+                                           ("Access-Control-Max-Age", "86400")])
+
+    def do_HEAD(self):
+        self.guarded(self.get)
+
+    def do_POST(self):
+        self.guarded(self.post)
+
+    def need_library(self):
+        if self.via != "":
+            raise Bad("Sign in first.", 401)
+
+    def get(self, c):
+        if BASE and urlsplit(self.path).path == BASE:
+            return self.send(301, b"", "text/plain", [("Location", BASE + "/")])
+        path = self.route()
+        if path == "/api/links":
+            self.who(c)
+            self.need_library()
+            rev = int(meta(c, "rev", "0"))
+            if parse_qs(urlsplit(self.path).query).get("rev") == [str(rev)]:
+                return self.send(200, {"rev": rev, "same": True, "radar": RADAR})
+            return self.send(200, {"rev": rev, "links": all_links(c), "radar": RADAR})
+        if path == "/api/tokens":
+            self.who(c)
+            self.need_library()
+            rows = c.execute("SELECT name,created,used FROM tokens ORDER BY created").fetchall()
+            return self.send(200, {"tokens": [dict(r) for r in rows]})
+        if path.startswith("/images/"):
+            self.who(c)
+            self.need_library()
+            name = path[len("/images/"):]
+            file = DATA / "images" / name
+            if not re.fullmatch(r"[0-9a-f]{32}\.(png|jpg|gif|webp)", name) or not file.is_file():
+                raise Bad("not found", 404)
+            return self.send(200, file.read_bytes(), TYPES[file.suffix], [("Cache-Control", "private, max-age=31536000, immutable")])
+        if path == "/app/":  # the page's own addresses are relative, so it has one spelling
+            return self.send(301, b"", "text/plain", [("Location", BASE + "/app")])
+        name = {"/": "index.html", "/app": "app.html"}.get(path, path.lstrip("/"))
+        file = WEB / name
+        if not re.fullmatch(r"[\w-]+(\.[\w-]+)+", name) or file.suffix not in TYPES or not file.is_file():
+            raise Bad("not found", 404)
+        body = file.read_bytes()
+        tag = '"' + hashlib.sha256(body).hexdigest()[:20] + '"'
+        if self.headers.get("If-None-Match") == tag:
+            return self.send(304, b"", TYPES[file.suffix], [("ETag", tag), ("Cache-Control", "no-cache")])
+        self.send(200, body, TYPES[file.suffix], [("ETag", tag), ("Cache-Control", "no-cache")])
+
+    def body(self):
+        try:
+            size = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            raise Bad("bad request")
+        if not 0 <= size <= MAX_BODY:
+            self.close_connection = True
+            raise Bad("That is too much text.", 413)
+        try:
+            data = json.loads(self.rfile.read(size) or b"{}")
+        except ValueError:
+            raise Bad("expected JSON")
+        if not isinstance(data, dict):
+            raise Bad("expected JSON")
+        return data
+
+    def post(self, c):
+        path, body = self.route(), self.body()
+        self.who(c)
+        if self.via is None or self.via == "":
+            if self.headers.get("X-Muninn") != "1":
+                if self.via == "":
+                    raise Bad("missing X-Muninn header", 403)
+                raise Bad("That key does not work. Make a new one in Muninn." if self.headers.get("Authorization") else "Sign in first.", 401)
+        if path in ("/api/login", "/api/setup"):
+            return self.login(c, body, path == "/api/setup")
+        if self.via is None:
+            raise Bad("Sign in first.", 401)
+        if path == "/api/links":
+            link, already = save_link(c, body, self.via)
+            if link["status"] == "pending" and not already:
+                self.server.reader.add(link["id"])
+            return self.send(200, {"link": link, "already": already, "radar": RADAR})
+        m = re.fullmatch(r"/api/links/(\d{1,12})(/remove|/restore)?", path)
+        if self.via and m and m.group(2) == "/remove" and may_undo(c, int(m.group(1)), self.via):
+            return self.send(200, {"link": set_removed(c, int(m.group(1)), True)})
+        self.need_library()
+        if path == "/api/logout":
+            sid = SimpleCookie(self.headers.get("Cookie", "")).get("muninn_sid")
+            c.execute("DELETE FROM sessions WHERE hash=?", (digest(sid.value),))
+            c.commit()
+            return self.send(200, {"ok": True}, headers=[self.cookie("", 0)])
+        if path == "/api/tokens":
+            return self.send(200, {"token": new_token(c, body.get("name")), "name": token_name(body.get("name"))})
+        if path == "/api/tokens/revoke":
+            c.execute("DELETE FROM tokens WHERE name=?", (token_name(body.get("name")),))
+            c.commit()
+            return self.send(200, {"ok": True})
+        if not m:
+            raise Bad("not found", 404)
+        link_id = int(m.group(1))
+        if m.group(2):
+            return self.send(200, {"link": set_removed(c, link_id, m.group(2) == "/remove")})
+        self.send(200, {"link": edit_link(c, link_id, body)})
+
+    def login(self, c, body, setup):
+        moment, ip, pw = time.time(), self.ip(), str(body.get("password", ""))
+        with LOCK:
+            for seen in list(ATTEMPTS):
+                ATTEMPTS[seen] = [x for x in ATTEMPTS[seen] if moment - x < 900]
+                if not ATTEMPTS[seen]:
+                    del ATTEMPTS[seen]
+            recent = ATTEMPTS.setdefault(ip, [])
+            # the second limit is for guesses spread over many addresses. Browsers already signed in are not affected
+            if len(recent) >= 8 or sum(map(len, ATTEMPTS.values())) >= 60:
+                raise Bad("Too many tries. Wait 15 minutes.", 429)
+            recent.append(moment)  # counted before the slow check, so parallel guesses do not slip through
+        if setup:
+            with LOCK:
+                use_setup(c, str(body.get("token", "")), pw)
+        elif not meta(c, "password"):
+            raise Bad("No password is set yet. Run server.py setup on the server.", 409)
+        else:
+            right = check_pw(pw[:200], meta(c, "password"))  # always the slow check, so timing says nothing about the email
+            if not hmac.compare_digest(str(body.get("email", "")).strip().lower().encode(), meta(c, "login").encode()) or not right:
+                raise Bad("The email or the password is wrong.", 401)
+        ATTEMPTS.pop(ip, None)
+        sid = secrets.token_urlsafe(32)
+        c.execute("DELETE FROM sessions WHERE expires<?", (moment,))
+        c.execute("INSERT INTO sessions VALUES(?,?)", (digest(sid), moment + SESSION_DAYS * 86400))
+        c.commit()
+        self.send(200, {"ok": True}, headers=[self.cookie(sid, SESSION_DAYS * 86400)])
+
+
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+    request_queue_size = 128
+
+
+def make_server(port, host="127.0.0.1"):
+    db().close()
+    server = Server((host, port), Handler)
+    server.reader = Reader()
+    server.reader.start()
+    return server
+
+
+def setup_link(c, email, port):
+    home = os.environ.get("MUNINN_URL", f"http://127.0.0.1:{port}{BASE}/").rstrip("/") + "/"
+    token = new_setup(c, email)
+    return (f"Open this to choose the password. It works once, for {SETUP_DAYS} days:\n"
+            f"{home}app#setup={token}/{quote(meta(c, 'login'), safe='@')}")
+
+
+def first_visit(port):
+    """Where there is no terminal to run `setup` in, the first link is in the log, as long as there is no password yet."""
+    c = db()
+    try:
+        if os.environ.get("MUNINN_EMAIL") and not meta(c, "password"):
+            print(setup_link(c, os.environ["MUNINN_EMAIL"], port), flush=True)
+    finally:
+        c.close()
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("cmd", choices=["serve", "setup", "token", "revoke", "backup"])
+    ap.add_argument("args", nargs="*")
+    ap.add_argument("--port", type=int, default=int(os.environ.get("MUNINN_PORT", 7079)))
+    ap.add_argument("--host", default=os.environ.get("MUNINN_HOST", "127.0.0.1"))
+    a = ap.parse_args()
+    if a.cmd == "serve":
+        server = make_server(a.port, a.host)
+        print(f"muninn on http://{a.host}:{a.port}{BASE}/", flush=True)
+        first_visit(a.port)
+        signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))  # alone in a container, it would not stop otherwise
+        return server.serve_forever()
+    c = db()
+    try:
+        if a.cmd == "setup":
+            print(setup_link(c, " ".join(a.args), a.port))
+        elif a.cmd == "token":
+            print("Shown once, keep it in your password manager:\n" + new_token(c, " ".join(a.args)))
+        elif a.cmd == "revoke":
+            gone = c.execute("DELETE FROM tokens WHERE name=?", (token_name(" ".join(a.args)),)).rowcount
+            c.commit()
+            print("Revoked." if gone else "No connection with that name.")
+        elif a.cmd == "backup":
+            if not a.args:
+                sys.exit("Say where to write the copy: server.py backup FILE")
+            target = sqlite3.connect(a.args[0])
+            c.backup(target)
+            target.close()
+            os.chmod(a.args[0], 0o600)
+            print("Backed up to", a.args[0])
+    except Bad as err:
+        sys.exit(str(err))
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,39 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: python3 -m unittest test_muninn
+      - name: the container starts and answers
+        run: |
+          docker build -t muninn .
+          docker run -d --name muninn -p 7079:7079 -e MUNINN_EMAIL=you@example.com muninn
+          curl -sf --retry 10 --retry-all-errors --retry-delay 1 -o /dev/null http://127.0.0.1:7079/app
+          docker logs muninn | grep -q '#setup='
+      - run: npm ci && npx playwright install --with-deps chromium
+        working-directory: verify
+      - run: node verify/run.js --out /tmp/muninn-verify
+      - run: node verify/extension.js --out /tmp/muninn-verify
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: muninn-verify
+          path: /tmp/muninn-verify
+          if-no-files-found: ignore

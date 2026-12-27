@@ -1,0 +1,437 @@
+"""python3 -m unittest test_muninn: the server against a temporary database, with the network replaced."""
+import contextlib
+import email
+import io
+import json
+import os
+import plistlib
+import struct
+import tempfile
+import threading
+import types
+import unittest
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+os.environ["MUNINN_DATA"] = tempfile.mkdtemp()
+os.environ["MUNINN_INSECURE"] = "1"
+import server  # noqa: E402
+from shortcut import make  # noqa: E402
+
+EMAIL = "v@example.com"
+PW = "a long test password"
+
+
+def png(w, h, salt=b""):
+    return b"\x89PNG\r\n\x1a\n" + struct.pack(">I", 13) + b"IHDR" + struct.pack(">II", w, h) + b"\x08\x02\0\0\0" + salt
+
+
+def page(title="", desc="", share="", body=""):
+    meta = f'<meta name="description" content="{desc}">' if desc else ""
+    meta += f'<meta property="og:image" content="{share}">' if share else ""
+    return "text/html; charset=utf-8", f"<html><head><title>{title}</title>{meta}</head><body>{body}</body></html>".encode()
+
+
+class Running(unittest.TestCase):
+    def setUp(self):
+        server.DATA = Path(tempfile.mkdtemp())
+        server.ATTEMPTS.clear()
+        self.web, self.asked = {}, []
+
+        def fake(url, limit, accept="", cut=False):
+            self.asked.append(url)
+            if url not in self.web:
+                raise server.Bad("could not reach that site")
+            got = self.web[url]
+            return (got[2] if len(got) > 2 else url), got[0], got[1]
+
+        self.real_fetch, server.fetch = server.fetch, fake
+        c = server.db()
+        server.set_password(c, PW)
+        server.set_meta(c, "login", EMAIL)
+        self.token = server.new_token(c, "iPhone")
+        c.close()
+        self.srv = server.make_server(0)
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+        self.base = f"http://127.0.0.1:{self.srv.server_address[1]}/muninn"
+        self.sid = None
+        self.sid = self.call("/api/login", {"email": EMAIL, "password": PW})[2]["Set-Cookie"].split(";")[0]
+
+    def tearDown(self):
+        self.srv.shutdown()
+        self.srv.server_close()
+        server.fetch = self.real_fetch
+
+    def call(self, path, body=None, token=None, headers=None, anon=False):
+        h = {"X-Muninn": "1", **(headers or {})}
+        if token:
+            h = {"Authorization": f"Bearer {token}"}
+        elif self.sid and not anon:
+            h["Cookie"] = self.sid
+        req = urllib.request.Request(self.base + path, None if body is None else json.dumps(body).encode(), h)
+        try:
+            with urllib.request.urlopen(req) as r:
+                raw, code, head = r.read(), r.status, r.headers
+        except urllib.error.HTTPError as e:
+            raw, code, head = e.read(), e.code, e.headers
+        return code, json.loads(raw) if "json" in head["Content-Type"] else raw, head
+
+    def save(self, url, **more):
+        return self.call("/api/links", {"url": url, **more})[1]
+
+
+class App(Running):
+    def settled(self):
+        self.srv.reader.jobs.join()
+        return {x["url"]: x for x in self.call("/api/links")[1]["links"]}
+
+    # ---- saving
+
+    def test_save_answers_before_the_page_is_read_then_fills_in(self):
+        self.web["https://a.com/post"] = page("A post", "What it says", "/share.png")
+        self.web["https://a.com/share.png"] = ("image/png", png(1200, 630))
+        got = self.save("https://a.com/post?utm_source=x&id=2", note="why")
+        self.assertFalse(got["already"])
+        self.assertEqual((got["link"]["url"], got["link"]["status"], got["link"]["note"]), ("https://a.com/post?id=2", "pending", "why"))
+        self.web["https://a.com/post?id=2"] = self.web["https://a.com/post"]
+        self.save("https://a.com/other")
+        self.web["https://a.com/post"] = page()
+        self.srv.reader.add(got["link"]["id"])
+        link = self.settled()["https://a.com/post?id=2"]
+        self.assertEqual((link["title"], link["desc"], link["status"]), ("A post", "What it says", "read"))
+        self.assertAlmostEqual(link["ratio"], 1.905)
+        code, raw, head = self.call("/images/" + link["image"])
+        self.assertEqual((code, raw, head["Content-Type"]), (200, png(1200, 630), "image/png"))
+
+    def test_the_same_page_is_never_saved_twice(self):
+        first = self.save("https://www.a.com/p/?b=2&a=1", note="one")
+        again = self.save("http://a.com/p?a=1&b=2&fbclid=zz", note="two")
+        self.assertTrue(again["already"])
+        self.assertEqual(again["link"]["id"], first["link"]["id"])
+        self.assertEqual(again["link"]["note"], "one\ntwo")
+        self.assertEqual(self.save("https://a.com/p?a=1&b=2", note="two")["link"]["note"], "one\ntwo")
+        self.assertNotEqual(self.save("https://a.com/p?a=1")["link"]["id"], first["link"]["id"])
+
+    def test_a_phone_can_send_a_sentence_with_the_link_inside(self):
+        code, got, _ = self.call("/api/links", {"text": "Look at this (https://a.com/x_(y)), wow", "note": "n"}, token=self.token)
+        self.assertEqual((code, got["link"]["url"], got["link"]["via"]), (200, "https://a.com/x_(y)", "iPhone"))
+
+    def test_things_that_are_not_links_are_refused(self):
+        for bad in ("", "hello there", "javascript:alert(1)", "ftp://a.com/x", "https://user:pw@a.com/", "https://localhost/x", None, 5):
+            self.assertEqual(self.call("/api/links", {"url": bad})[0], 400, bad)
+
+    def test_x_posts_get_their_text_and_author(self):
+        ask = "https://publish.x.com/oembed?omit_script=1&dnt=true&url=https%3A%2F%2Fx.com%2Fjack%2Fstatus%2F20"
+        html = '<blockquote><p lang="en">just setting up<br>my &amp; twttr <a href="https://t.co/a">https://t.co/a</a></p>&mdash; jack</blockquote>'
+        self.web[ask] = ("application/json", json.dumps({"html": html, "author_name": "jack"}).encode())
+        self.save("https://twitter.com/jack/status/20?s=46&t=abc")
+        link = self.settled()["https://x.com/jack/status/20"]
+        self.assertEqual((link["title"], link["desc"]), ("just setting up my & twttr", "jack on X"))
+
+    def test_instagram_and_linkedin_are_never_fetched(self):
+        self.save("https://www.instagram.com/p/abc/?igsh=1")
+        self.save("https://www.linkedin.com/posts/ana-lima_the-first-words-of-it-activity-7123-AbCd?utm_source=share&rcm=1")
+        self.save("https://www.linkedin.com/feed/update/urn:li:activity:99/")
+        links = self.settled()
+        self.assertEqual(self.asked, [])
+        self.assertEqual(links["https://www.instagram.com/p/abc/"]["title"], "")
+        post = links["https://www.linkedin.com/posts/ana-lima_the-first-words-of-it-activity-7123-AbCd"]
+        self.assertEqual((post["title"], post["desc"]), ("The first words of it", "ana-lima on LinkedIn"))
+
+    def test_a_picture_repeated_across_a_site_is_passed_over(self):
+        self.web["https://s.com/share.png"] = self.web["https://s.com/share.png?v=2"] = ("image/png", png(1200, 630))
+        self.web["https://s.com/tiny.png"] = ("image/png", png(64, 64))
+        self.web["https://s.com/banner.png"] = ("image/png", png(1000, 500))
+        for n in "abc":
+            inside = f'<img src="/icon.png" width="40"><img src="/tiny.png"><img src="/banner.png"><img srcset="/{n}-s.png 400w, /{n}.png 1500w">'
+            self.web[f"https://s.com/{n}"] = page(n, "", "/share.png" + ("?v=2" if n == "b" else ""), inside if n < "c" else "")
+            self.web[f"https://s.com/{n}.png"] = ("image/png", png(1500, 900, n.encode()))
+        self.save("https://s.com/a")
+        self.assertAlmostEqual(self.settled()["https://s.com/a"]["ratio"], 1.905)
+        self.save("https://s.com/b")
+        links = self.settled()
+        self.assertEqual([round(links[f"https://s.com/{n}"]["ratio"], 2) for n in "ab"], [1.67, 2.0])
+        self.assertNotEqual(links["https://s.com/a"]["image"], links["https://s.com/b"]["image"])
+        self.save("https://s.com/c")  # nothing of its own: the shared one is better than none
+        self.assertAlmostEqual(self.settled()["https://s.com/c"]["ratio"], 1.905)
+
+    def test_the_site_name_is_dropped_from_the_title(self):
+        head = '<meta property="og:site_name" content="The Site"><title>An essay - part 2 | The Site</title>'
+        self.web["https://s.com/e"] = ("text/html", head.encode())
+        self.save("https://s.com/e")
+        self.assertEqual(self.settled()["https://s.com/e"]["title"], "An essay - part 2")
+
+    def test_short_links_become_the_real_page(self):
+        self.web["https://t.co/abc"] = (*page("Real"), "https://real.com/story?utm_medium=x")
+        self.save("https://t.co/abc")
+        self.assertIn("https://real.com/story", self.settled())
+
+    def test_a_page_that_cannot_be_read_is_still_saved(self):
+        got = self.save("https://down.com/x", title="From the tab", desc="Sent by the browser")
+        self.srv.reader.jobs.join()
+        for _ in range(2):
+            self.srv.reader.add(got["link"]["id"])
+        link = self.settled()["https://down.com/x"]
+        self.assertEqual((link["title"], link["desc"], link["status"]), ("From the tab", "Sent by the browser", "unread"))
+
+    # ---- editing
+
+    def test_note_radar_remove_and_undo(self):
+        link = self.save("https://a.com/1")["link"]
+        at = f"/api/links/{link['id']}"
+        self.assertEqual(self.call(at, {"radar": True})[0], 400)
+        self.assertTrue(self.call(at, {"note": "worth it", "radar": True})[1]["link"]["radar"])
+        self.assertFalse(self.call(at, {"note": ""})[1]["link"]["radar"])
+        self.call(at + "/remove", {})
+        self.assertEqual(self.settled(), {})
+        self.call(at + "/restore", {})
+        self.assertEqual(len(self.settled()), 1)
+        self.call(at + "/remove", {})
+        self.assertFalse(self.save("https://a.com/1")["already"])
+        self.assertEqual(len(self.settled()), 1)
+        self.assertEqual(self.call("/api/links/999", {"note": "x"})[0], 404)
+
+    def test_an_unchanged_library_answers_short(self):
+        rev = self.call("/api/links")[1]["rev"]
+        self.assertEqual(self.call(f"/api/links?rev={rev}")[1], {"rev": rev, "same": True, "radar": False})
+        self.save("https://a.com/1")
+        self.assertEqual(len(self.call(f"/api/links?rev={rev}")[1]["links"]), 1)
+
+    # ---- who can do what
+
+    def test_strangers_get_nothing(self):
+        self.assertEqual(self.call("/api/links", anon=True)[0], 401)
+        self.assertEqual(self.call("/api/links", {"url": "https://a.com"}, anon=True)[0], 401)
+        self.assertEqual(self.call("/images/" + "0" * 32 + ".png", anon=True)[0], 401)
+        self.assertEqual(self.call("/api/links", {"url": "https://a.com"}, token="muninn_wrong")[0], 401)
+        self.assertEqual(self.call("/", anon=True)[0], 200)
+
+    def test_a_token_can_save_but_not_read_or_change(self):
+        link = self.save("https://a.com/1")["link"]
+        self.assertEqual(self.call("/api/links", token=self.token)[0], 401)
+        self.assertEqual(self.call(f"/api/links/{link['id']}/remove", {}, token=self.token)[0], 401)
+        self.assertEqual(self.call("/api/tokens", {"name": "more"}, token=self.token)[0], 401)
+        self.call("/api/tokens/revoke", {"name": "iPhone"})
+        self.assertEqual(self.call("/api/links", {"url": "https://a.com"}, token=self.token)[0], 401)
+
+    def test_a_token_can_undo_only_its_own_fresh_save(self):
+        mine = self.call("/api/links", {"url": "https://a.com/1", "note": "x", "radar": True}, token=self.token)[1]["link"]
+        self.assertTrue(mine["radar"])
+        other = self.save("https://a.com/2", radar=True)["link"]
+        self.assertFalse(other["radar"])  # no note
+        self.assertEqual(self.call(f"/api/links/{other['id']}/remove", {}, token=self.token)[0], 401)
+        self.assertEqual(self.call(f"/api/links/{mine['id']}", {"note": "y"}, token=self.token)[0], 401)
+        c = server.db()
+        c.execute("UPDATE links SET added=added-601 WHERE id=?", (mine["id"],))
+        c.commit()
+        self.assertEqual(self.call(f"/api/links/{mine['id']}/remove", {}, token=self.token)[0], 401)
+        c.execute("UPDATE links SET added=added+601 WHERE id=?", (mine["id"],))
+        c.commit()
+        c.close()
+        self.assertEqual(self.call(f"/api/links/{mine['id']}/remove", {}, token=self.token)[0], 200)
+        self.assertEqual(self.call(f"/api/links/{mine['id']}/restore", {}, token=self.token)[0], 401)
+
+    def test_another_site_cannot_post_with_the_cookie(self):
+        self.assertEqual(self.call("/api/links", {"url": "https://a.com"}, headers={"X-Muninn": "0"})[0], 403)
+
+    def test_guessing_the_password_is_slowed_down(self):
+        codes = [self.call("/api/login", {"email": EMAIL, "password": "wrong"}, anon=True)[0] for _ in range(9)]
+        self.assertEqual(codes, [401] * 8 + [429])
+        self.assertEqual(self.call("/api/login", {"email": EMAIL, "password": PW}, anon=True)[0], 429)
+
+    def test_the_email_has_to_match_too(self):
+        def login(email):
+            return self.call("/api/login", {"email": email, "password": PW}, anon=True)
+        self.assertEqual(login("V@Example.com ")[0], 200)
+        self.assertEqual(login("w@example.com")[1], self.call("/api/login", {"email": EMAIL, "password": "nope"}, anon=True)[1])
+        self.assertEqual(login("")[0], 401)
+        c = server.db()
+        with self.assertRaises(server.Bad):
+            server.new_setup(c, "not an email")
+        c.close()
+
+    def test_the_setup_link_works_once_and_signs_the_others_out(self):
+        c = server.db()
+        token = server.new_setup(c)
+        c.close()
+        self.assertEqual(self.call("/api/setup", {"token": "wrong", "password": "another password"}, anon=True)[0], 410)
+        self.assertEqual(self.call("/api/setup", {"token": token, "password": "short"}, anon=True)[0], 400)
+        self.assertEqual(self.call("/api/setup", {"token": token, "password": "another password"}, anon=True)[0], 200)
+        self.assertEqual(self.call("/api/setup", {"token": token, "password": "yet another one"}, anon=True)[0], 410)
+        self.assertEqual(self.call("/api/links")[0], 401)
+        self.assertEqual(self.call("/api/login", {"email": EMAIL, "password": "another password"}, anon=True)[0], 200)
+
+    def test_signing_out_ends_the_session(self):
+        self.call("/api/logout", {})
+        self.assertEqual(self.call("/api/links")[0], 401)
+
+    def test_files_outside_the_web_folder_are_not_served(self):
+        for path in ("/../server.py", "/%2e%2e/server.py", "/..%2fserver.py", "/images/..%2fmuninn.db", "/.gitignore"):
+            self.assertEqual(self.call(path)[0], 404, path)
+
+    def test_other_origins_may_use_a_key_and_nothing_else(self):
+        req = urllib.request.Request(self.base + "/api/links", method="OPTIONS")
+        with urllib.request.urlopen(req) as r:
+            self.assertEqual(r.headers["Access-Control-Allow-Origin"], "*")
+            self.assertNotIn("Access-Control-Allow-Credentials", r.headers)
+            self.assertNotIn("x-muninn", r.headers["Access-Control-Allow-Headers"].lower())
+        self.assertEqual(self.call("/api/links", {"url": "https://a.com"}, token=self.token)[2]["Access-Control-Allow-Origin"], "*")
+        self.assertNotIn("Access-Control-Allow-Origin", self.call("/api/links")[2])
+
+    def test_the_visitor_address_is_the_proxys_own_word(self):
+        said = lambda header, *values: server.Handler.ip(types.SimpleNamespace(
+            headers=email.message_from_string("".join(f"{header}: {v}\n" for v in values)), client_address=("10.0.0.1", 1)))
+        try:
+            self.assertEqual(said("X-Forwarded-For", "1.1.1.1"), "10.0.0.1")
+            server.IP_HEADER = "X-Forwarded-For"
+            self.assertEqual(said("X-Forwarded-For", "6.6.6.6, 2.2.2.2"), "2.2.2.2")
+            self.assertEqual(said("X-Forwarded-For", "6.6.6.6", "2.2.2.2"), "2.2.2.2")
+            self.assertEqual(said("Cf-Connecting-Ip", "6.6.6.6"), "10.0.0.1")
+        finally:
+            server.IP_HEADER = ""
+
+    def test_the_first_link_is_in_the_log_until_there_is_a_password(self):
+        os.environ["MUNINN_EMAIL"], said = "new@example.com", io.StringIO()
+        try:
+            with contextlib.redirect_stdout(said):
+                server.first_visit(1)
+                self.assertEqual(said.getvalue(), "")
+                server.DATA = Path(tempfile.mkdtemp())
+                server.first_visit(1)
+        finally:
+            del os.environ["MUNINN_EMAIL"]
+        self.assertRegex(said.getvalue(), r"/app#setup=[\w-]+/new@example\.com")
+
+    def test_front_page_and_library_have_their_own_addresses(self):
+        front, library = self.call("/", anon=True)[1].decode(), self.call("/app", anon=True)[1].decode()
+        self.assertIn('href="app"', front)
+        self.assertIn('id="door"', library)
+        self.assertNotIn('id="door"', front)
+        self.assertEqual(self.call("/app/", anon=True)[1].decode(), library)  # after the redirect
+
+    def test_guesses_from_many_addresses_are_stopped_too(self):
+        now = server.time.time()
+        server.ATTEMPTS.update({f"198.51.100.{i}": [now] * 6 for i in range(10)})
+        self.assertEqual(self.call("/api/login", {"email": EMAIL, "password": PW}, anon=True)[0], 429)
+        self.assertEqual(self.call("/api/links")[0], 200)  # whoever is signed in stays in
+        server.ATTEMPTS.update({k: [now - 1000] * 6 for k in list(server.ATTEMPTS)})
+        self.assertEqual(self.call("/api/login", {"email": EMAIL, "password": PW}, anon=True)[0], 200)
+        self.assertEqual(list(server.ATTEMPTS), [])
+
+
+class Shortcut(Running):
+    """Plays the iPhone Shortcut's own steps against the real server, the way Shortcuts would."""
+
+    def play(self, shared, note, key):
+        """note None: the question is closed without an answer. Returns what the notification says, if there is one."""
+        known, skip = {}, False
+        flow = plistlib.loads(plistlib.dumps(make.workflow()))
+        for asks, told in zip(flow["WFWorkflowImportQuestions"], [self.base + "/", key], strict=True):
+            flow["WFWorkflowActions"][asks["ActionIndex"]]["WFWorkflowActionParameters"][asks["ParameterKey"]] = told
+
+        def read(part):
+            value = part["Value"]
+            if part["WFSerializationType"] == "WFTextTokenAttachment":
+                return shared if value["Type"] == "ExtensionInput" else known[value["OutputUUID"]]
+            said = value["string"]
+            for place, var in value.get("attachmentsByRange", {}).items():
+                at = int(place[1:].split(",")[0])
+                self.assertEqual(said[at], make.GAP)
+                said = said[:at] + str(known[var["OutputUUID"]]) + said[at + 1:]
+            return said
+
+        def table(part):
+            return {read(r["WFKey"]): read(r["WFValue"]) for r in part["Value"]["WFDictionaryFieldValueItems"]}
+
+        for act in flow["WFWorkflowActions"]:
+            kind, given = act["WFWorkflowActionIdentifier"].removeprefix("is.workflow.actions."), act["WFWorkflowActionParameters"]
+            out = None
+            if kind == "conditional":
+                skip = given["WFControlFlowMode"] == 0 and read(given["WFInput"]["Variable"]) is None
+            elif skip:
+                continue
+            elif kind == "gettext":
+                out = given["WFTextActionText"]
+            elif kind == "detect.link":
+                out = "\n".join(w for w in read(given["WFInput"]).split() if w.startswith("http"))
+            elif kind == "downloadurl":
+                self.assertEqual(read(given["WFURL"]), self.base + "/api/links")
+                key = table(given["WFHTTPHeaders"])["Authorization"].removeprefix("Bearer ")
+                out = self.call("/api/links", table(given["WFJSONValues"]), token=key)[1]
+            elif kind == "getvalueforkey":
+                out = read(given["WFInput"]).get(given["WFDictionaryKey"])
+            elif kind == "ask":
+                if note is None:
+                    return None
+                out = note
+            elif kind == "notification":
+                return read(given["WFNotificationActionBody"])
+            else:
+                self.fail(f"unknown step {kind}")
+            known[given.get("UUID")] = out
+
+    def kept(self):
+        return [(x["url"], x["note"]) for x in self.call("/api/links")[1]["links"]]
+
+    def test_saves_first_and_adds_the_note(self):
+        self.assertIsNone(self.play("Look at this https://www.instagram.com/p/abc/?igsh=zz", "the light", self.token))
+        self.assertEqual(self.kept(), [("https://www.instagram.com/p/abc/", "the light")])
+
+    def test_closing_or_skipping_the_question_keeps_the_link(self):
+        self.play("https://example.com/a", None, self.token)
+        self.play("https://example.com/b", "", self.token)
+        self.assertEqual(sorted(self.kept()), [("https://example.com/a", ""), ("https://example.com/b", "")])
+
+    def test_says_why_nothing_was_saved(self):
+        self.assertEqual(self.play("https://example.com/a", "x", "wrong"), "That key does not work. Make a new one in Muninn.")
+        self.assertIn("not a web address", self.play("no link here", "x", self.token))
+        self.assertEqual(self.kept(), [])
+
+    def test_holds_no_address_and_no_key(self):
+        flow = plistlib.dumps(make.workflow()).decode()
+        self.assertNotIn("https://", flow.replace("http://www.apple.com", ""))
+        self.assertEqual([a["WFWorkflowActionParameters"]["WFTextActionText"] for a in make.workflow()["WFWorkflowActions"][:2]], ["", ""])
+
+
+class Fetching(unittest.TestCase):
+    def test_private_addresses_are_refused(self):
+        for url in ("http://127.0.0.1/", "http://localhost/", "http://10.0.0.8/", "http://169.254.169.254/latest", "http://[::1]/",
+                    "http://[::ffff:127.0.0.1]/", "http://0.0.0.0/", "http://100.64.0.1/", "https://example.com:8443/", "file:///etc/passwd"):
+            with self.assertRaises(server.Bad, msg=url):
+                server.open_public(url, "*/*")
+
+    def test_a_redirect_to_a_private_address_is_refused(self):
+        class Conn:
+            def close(self): pass
+
+        class Resp:
+            status = 302
+            def getheader(self, k): return "http://127.0.0.1:80/admin"
+
+        real, calls = server.open_public, []
+
+        def once(url, accept):
+            calls.append(url)
+            return (Conn(), Resp()) if len(calls) == 1 else real(url, accept)
+
+        server.open_public = once
+        try:
+            with self.assertRaises(server.Bad):
+                server.fetch("https://example.com/", 1000)
+        finally:
+            server.open_public = real
+        self.assertEqual(calls[1], "http://127.0.0.1:80/admin")
+
+    def test_picture_sizes_come_from_the_file(self):
+        self.assertEqual(server.image_size(png(800, 400)), (".png", 800, 400))
+        self.assertEqual(server.image_size(b"GIF89a" + struct.pack("<HH", 320, 200) + b"\0" * 9), (".gif", 320, 200))
+        jpg = b"\xff\xd8\xff\xe0\x00\x04ab\xff\xc2\x00\x11\x08" + struct.pack(">HH", 630, 1200) + b"\0" * 12
+        self.assertEqual(server.image_size(jpg), (".jpg", 1200, 630))
+        webp = b"RIFF\0\0\0\0WEBPVP8X\x0a\0\0\0\0\0\0\0" + (1199).to_bytes(3, "little") + (629).to_bytes(3, "little") + b"\0" * 4
+        self.assertEqual(server.image_size(webp), (".webp", 1200, 630))
+        self.assertIsNone(server.image_size(b"<svg onload=alert(1)>"))
+
+
+if __name__ == "__main__":
+    unittest.main()

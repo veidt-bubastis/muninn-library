@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Muninn</title>
+<link rel="stylesheet" href="popup.css">
+<script type="module" src="popup.js"></script>
+</head>
+<body>
+<canvas id="c" aria-hidden="true"></canvas>
+<main id="catch" hidden>
+  <h1 id="ch" class="wide" role="status"></h1>
+  <h2 id="ct" class="wide"></h2>
+  <p id="cd" class="meta"></p>
+  <a id="co" class="pill" target="_blank" rel="noopener" hidden>Open your library</a>
+  <form id="cf">
+    <label for="cn">Why keep it?</label>
+    <textarea id="cn" maxlength="2000" placeholder="A few words you would search for"></textarea>
+    <label class="ck" hidden><input id="cr" type="checkbox" disabled><span>Send it to Radar too</span></label>
+    <div class="acts"><button class="pill" type="submit">Done</button><button id="cu" class="txt" type="button" hidden>Undo</button></div>
+  </form>
+</main>
+<main id="key" hidden>
+  <h1 class="wide">One key</h1>
+  <p id="kp">In your library, choose Connect a phone or browser and make a key. Then copy both lines here.</p>
+  <form id="kf">
+    <label for="ka">Address of your library</label>
+    <input id="ka" type="text" inputmode="url" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="https://">
+    <label for="kk">Key</label>
+    <input id="kk" type="password" autocomplete="off" placeholder="muninn_">
+    <p id="kb" class="meta" role="alert"></p>
+    <div class="acts"><button class="pill" type="submit">Connect</button></div>
+  </form>
+</main>
+</body>
+</html>
