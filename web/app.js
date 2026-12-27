@@ -945,9 +945,11 @@ const fillShelf = (e, all, whole) => {
   if (h && whole) h = one("", "All", all.length) + h;
   e.hidden = !h;
   if (e.was === h) return;
-  const had = e.contains(document.activeElement);
+  const had = e.contains(document.activeElement),
+    along = e.scrollLeft;
   e.was = h;
   e.innerHTML = h;
+  e.scrollLeft = along;
   const now = (k) => [...e.children].find((b) => b.dataset.k === k);
   if (had) now(pressed)?.focus({ preventScroll: true });
   // only the row moves, and only for a new pick: on Reading the list below may be scrolled

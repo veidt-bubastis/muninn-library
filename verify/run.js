@@ -404,6 +404,14 @@ const until = async (what, check) => {
     const was = await seen();
     await m.$eval("#rs button:last-child", (b) => b.click()); // as on an iPhone, where a tap gives no focus
     assert.ok((await seen()) >= was, "the row does not jump back");
+    await m.$eval("#rs", (e) => (e.scrollLeft = 30));
+    const kept30 = await seen();
+    await m.tap("#rl .ck >> nth=0");
+    await m.waitForTimeout(1600);
+    assert.equal(await seen(), kept30, "nor when a tick makes the row again");
+    await m.tap("#rt button >> nth=1");
+    await m.tap("#rl .ck >> nth=0");
+    await m.waitForTimeout(1600);
     await m.tap("#mode");
     await m.tap("#sel");
     await m.tap(".t >> nth=0");
