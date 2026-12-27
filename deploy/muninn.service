@@ -12,7 +12,7 @@ UMask=0077
 WorkingDirectory=/opt/muninn
 Environment=MUNINN_DATA=/var/lib/muninn
 Environment=MUNINN_PORT=7079
-# who is signing in, as Caddy or nginx tells it. Behind Cloudflare this is Cf-Connecting-Ip
+# who is signing in, as Caddy tells it. Behind Cloudflare this is Cf-Connecting-Ip. nginx has to be told, see README.md
 Environment=MUNINN_IP_HEADER=X-Forwarded-For
 Environment=PYTHONDONTWRITEBYTECODE=1
 ExecStart=/usr/bin/python3 /opt/muninn/server.py serve

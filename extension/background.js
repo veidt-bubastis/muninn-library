@@ -60,22 +60,29 @@ const answer = {
   undo: ({ id }) => call(`links/${id}/remove`, {}),
   // a good key is told that the link is missing, a bad one that it may not come in
   connect: async ({ home, key }) => {
-    const to = { home: address(home), key };
-    const { code } = await call("links", {}, to).then(
-      () => ({}), // only another site would be happy with an empty link
-      (e) => e,
-    );
-    if (code === 401) throw new Error("The library does not know that key. Copy it again.");
-    if (code !== 400) throw new Error("There is no Muninn at that address. Copy it from your library.");
-    await chrome.storage.local.set(to);
-    return {};
+    const codes = [];
+    for (const to of addresses(home).map((home) => ({ home, key }))) {
+      const { code } = await call("links", {}, to).then(
+        () => ({}), // only another site would be happy with an empty link
+        (e) => e,
+      );
+      if (code === 400) {
+        await chrome.storage.local.set(to);
+        return {};
+      }
+      codes.push(code);
+      if (code !== 401 && code !== 404) break; // no clear answer, so don't guess that the library is one folder up
+    }
+    if (codes.includes(401)) throw new Error("The library does not know that key. Copy it again.");
+    throw new Error("There is no Muninn at that address. Copy it from your library.");
   },
 };
-// Whatever part of the library's address was pasted, this is where it lives.
-const address = (text) => {
+// Where the library may live. Its own page is at app, but its folder can have that name too.
+const addresses = (text) => {
   try {
     const u = new URL(/^https?:/i.test(text) ? text : "https://" + text);
-    return u.origin + u.pathname.replace(/\/app\/?$/, "").replace(/\/*$/, "/");
+    const given = u.origin + u.pathname.replace(/\/*$/, "/");
+    return [...new Set([given, given.replace(/\/app\/$/, "/")])];
   } catch {
     throw new Error("That is not a web address. Copy it from your library.");
   }

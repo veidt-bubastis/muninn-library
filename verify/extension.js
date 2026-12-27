@@ -11,7 +11,7 @@ const tmp = (n) => fs.mkdtempSync(path.join(os.tmpdir(), n)),
   out = arg > 0 ? process.argv[arg + 1] : tmp("muninn-shots-"),
   port = 7181,
   debug = 9339,
-  home = `http://127.0.0.1:${port}/muninn/`;
+  home = `http://127.0.0.1:${port}/app/`; // the awkward place, because the page is at app too
 fs.mkdirSync(out, { recursive: true });
 const until = async (what, check) => {
   for (let i = 0; i < 80; i++) {
@@ -57,7 +57,14 @@ const attach = async (url) => {
 };
 
 (async () => {
-  const env = { ...process.env, MUNINN_DATA: tmp("muninn-"), MUNINN_INSECURE: "1", MUNINN_RADAR: "1", PYTHONUNBUFFERED: "1" };
+  const env = {
+    ...process.env,
+    MUNINN_DATA: tmp("muninn-"),
+    MUNINN_INSECURE: "1",
+    MUNINN_RADAR: "1",
+    MUNINN_BASE: "/app",
+    PYTHONUNBUFFERED: "1",
+  };
   let server;
   const start = () =>
     new Promise((done) => {
@@ -120,9 +127,16 @@ const attach = async (url) => {
     await until("a wrong key is refused", async () => /does not know that key/.test(await first.textContent("#kb")));
     await first.waitForTimeout(2000);
     await first.screenshot({ path: path.join(out, "ext-1-key.png") });
+    await first.fill("#ka", home);
     await first.fill("#kk", token);
     await first.press("#kk", "Enter");
     await until("ready", async () => (await first.textContent("#ch")) === "Ready");
+    const found = async () => (await worker.evaluate(() => chrome.storage.local.get("home"))).home;
+    assert.equal(await found(), home);
+    // the address of the library's page works as well
+    await worker.evaluate(() => chrome.storage.local.remove("home"));
+    await first.evaluate((m) => chrome.runtime.sendMessage(m), { do: "connect", home: home + "app", key: token });
+    assert.equal(await found(), home);
     // the page has the window to itself, and no words run over the feather
     await first.waitForTimeout(2500);
     await first.screenshot({ path: path.join(out, "ext-1-ready.png") });

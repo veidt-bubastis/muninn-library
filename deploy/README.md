@@ -35,8 +35,9 @@ prints a new link. If that link starts with another address, put your own in its
       -e MUNINN_EMAIL=you@example.com -e MUNINN_URL=https://links.example.com/ -e MUNINN_IP_HEADER=X-Forwarded-For muninn
     docker logs muninn
 
-The log has a link for choosing the password. Put a proxy with https in front of port 7079, such as Caddy, nginx, Traefik or a
-Cloudflare Tunnel (there, `MUNINN_IP_HEADER` is `Cf-Connecting-Ip`). To only look at it on your own computer, leave the last two
+The log has a link for choosing the password. Put a proxy with https in front of port 7079. Caddy and Traefik work as they are.
+nginx needs `proxy_set_header X-Forwarded-For $remote_addr;`, or visitors could write any address there and guess passwords for longer.
+With a Cloudflare Tunnel, `MUNINN_IP_HEADER` is `Cf-Connecting-Ip`. To only look at it on your own computer, leave the last two
 settings out and add `-e MUNINN_INSECURE=1 -e MUNINN_URL=http://localhost:7079/`.
 
 A copy of the links and notes, while it runs:
