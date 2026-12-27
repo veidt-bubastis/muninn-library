@@ -5,7 +5,7 @@
 A personal library of links worth keeping, on a server of your own. Save a link from the phone, the browser or the page itself, and find it
 again by title, description, address or your own note. The newest 48 links are the flight feathers of a raven.
 
-Python standard library and SQLite on the server, plain HTML, CSS and JavaScript in the browser. Nothing to build.
+Python standard library and SQLite on the server, plain HTML, CSS and JavaScript in the browser. Nothing to build. What is new in each version is in [CHANGELOG.md](CHANGELOG.md).
 
 ## Run it here
 
@@ -31,6 +31,10 @@ The answer comes at once, `{"link": {...}, "already": false}`, and the page is r
 twice never makes a second copy. A new note is added to the old one.
 
 ## Tags, reading and favorites
+
+| Tags | Reading |
+| --- | --- |
+| ![Each tag is a block of colour with the number of its links](docs/tags.jpg) | ![A list of links to read, with a ring to tick beside each](docs/reading.jpg) |
 
 A link can have tags, can be marked To read or Read, and can be a favorite. The Reading screen lists what waits and what is
 done, to tick off. On the wall, Select marks or tags several links at once. The Tags page shows every tag as a block, the
@@ -59,7 +63,7 @@ notes wait in the browser and are sent later. The number on the raven says how m
     python3 shortcut/make.py Muninn-unsigned.shortcut https://example.com/muninn/    # the address of your library
     shortcuts sign --mode anyone --input Muninn-unsigned.shortcut --output Muninn.shortcut    # on a Mac
 
-Opening the signed file adds it and asks for the address of your library and a key. It then sits in the share sheet of every app. The link is saved
+Opening the signed file adds it and asks for a key. It then sits in the share sheet of every app. The link is saved
 first and the note is asked after, so closing the question loses nothing. Run without sharing, it takes the copied link. When nothing
 could be saved, the notification shows what the app handed over.
 
