@@ -480,13 +480,15 @@ textarea::placeholder {
 }
 .page {
   position: absolute;
-  inset: 0;
+  inset: 72px 0 0;
+  pointer-events: auto;
   overflow-y: auto;
   overflow-x: hidden;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-y: contain;
   touch-action: pan-y;
-  padding: 84px 64px 44px;
+  padding: 12px 64px 44px;
   scrollbar-width: none;
-  mask-image: linear-gradient(transparent 56px, #000 84px); /* what scrolls up fades out before it reaches the logo */
 }
 .page > div {
   pointer-events: auto;
@@ -1154,11 +1156,8 @@ mark {
     max-height: 23cqh;
   }
   .page {
-    pointer-events: auto;
-    -webkit-overflow-scrolling: touch;
-    overscroll-behavior-y: contain;
-    padding: 62px 20px 0;
-    mask-image: linear-gradient(transparent 50px, #000 62px);
+    inset: 64px 0 0;
+    padding: 8px 20px 0;
   }
   .page > div {
     width: 100%;
