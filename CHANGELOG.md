@@ -2,6 +2,13 @@
 
 The extension has the version number of the library it last changed with.
 
+## 1.5.1, 28 December 2026
+
+- **Floating highlight button is now on by default.** Selecting text on any webpage shows the **Save highlight** button right away.
+  You can turn it off in the extension's **Settings** page (linked in the popup as well) if you prefer right-click only.
+
+No server update is needed for 1.5.1 — just reload the unpacked extension.
+
 ## 1.5, 28 December 2026
 
 - **Highlights.** Save selected passages from any webpage with their source link, surrounding context and an optional note.

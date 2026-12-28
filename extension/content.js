@@ -1,5 +1,4 @@
-// Optional floating "Save highlight" button.
-// Only registered when the user enables it in Muninn extension settings.
+// Floating "Save highlight" button on text selection (on by default; toggle off in Settings).
 (() => {
   if (globalThis.__muninnHighlighterMounted) return;
   globalThis.__muninnHighlighterMounted = true;
@@ -13,8 +12,8 @@
   let enabled = true;
 
   const loadEnabled = () => {
-    chrome.storage.local.get({ highlightsEnabled: true, floatingHighlight: false }, (s) => {
-      enabled = s.highlightsEnabled !== false && s.floatingHighlight === true;
+    chrome.storage.local.get({ highlightsEnabled: true, floatingHighlight: true }, (s) => {
+      enabled = s.highlightsEnabled !== false && s.floatingHighlight !== false;
       if (!enabled) hideButton();
     });
   };

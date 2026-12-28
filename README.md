@@ -97,9 +97,8 @@ even if the popup just closes. Right-click keeps a link or saves selected text a
 library cannot be reached, links, notes and highlights wait in the browser and are sent later. The number on the raven says how
 many are waiting.
 
-Open the extension's **Settings** page (from the setup page or right-click the icon → Options) to turn Highlights on or off, or
-opt in to the floating **Save highlight** button above selected text. The floating button is off by default and requests site
-access only when you enable it.
+Open the extension's **Settings** page (from the popup or right-click the icon → Options) to turn Highlights or the floating
+**Save highlight** button on or off. Both are on by default; turning the floating button off leaves right-click saving active.
 
 ## The iPhone Shortcut
 
