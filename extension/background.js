@@ -1,4 +1,7 @@
 // Everything that talks to the library. It outlives the popup, so closing the popup never loses a note.
+const SCRIPT_ID = "muninn-highlighter";
+const ALL_URLS = ["<all_urls>"];
+
 const call = async (path, body, to) => {
   const { home, key } = to || (await chrome.storage.local.get(["home", "key"]));
   if (!home || !key) throw Object.assign(new Error("Muninn is not connected yet."), { code: 401 });
@@ -14,8 +17,52 @@ const call = async (path, body, to) => {
     throw Object.assign(new Error("Muninn cannot be reached."), { later: true });
   }
   const got = await r.json().catch(() => ({}));
-  if (r.ok) return got;
+  if (r.ok) {
+    if (typeof got.highlights_enabled === "boolean") await applyHighlightsFlag(got.highlights_enabled);
+    return got;
+  }
   throw Object.assign(new Error(got.error || "Muninn did not answer properly."), { code: r.status, later: r.status >= 500 });
+};
+
+// ---- settings: Highlights (on by default) and floating button (user chooses)
+const getSettings = async () =>
+  chrome.storage.local.get({ highlightsEnabled: true, floatingHighlight: false, home: "", key: "" });
+
+const syncMenus = async (enabled) => {
+  if (!chrome.contextMenus) return;
+  try {
+    await chrome.contextMenus.remove("highlight");
+  } catch {}
+  if (enabled) {
+    try {
+      chrome.contextMenus.create({ id: "highlight", title: "Save highlight in Muninn", contexts: ["selection"] });
+    } catch {}
+  }
+};
+
+const syncContentScript = async () => {
+  if (!chrome.scripting?.registerContentScripts) return;
+  const { highlightsEnabled, floatingHighlight } = await getSettings();
+  const granted = (await chrome.permissions?.contains?.({ origins: ALL_URLS })) === true;
+  const want = highlightsEnabled && floatingHighlight && granted;
+  try {
+    const existing = await chrome.scripting.getRegisteredContentScripts({ ids: [SCRIPT_ID] });
+    if (want && !existing.length) {
+      await chrome.scripting.registerContentScripts([
+        { id: SCRIPT_ID, matches: ALL_URLS, js: ["content.js"], runAt: "document_idle", persistAcrossSessions: true },
+      ]);
+    } else if (!want && existing.length) {
+      await chrome.scripting.unregisterContentScripts({ ids: [SCRIPT_ID] });
+    }
+  } catch {}
+};
+
+const applyHighlightsFlag = async (enabled) => {
+  const cur = await getSettings();
+  if (cur.highlightsEnabled === enabled) return;
+  await chrome.storage.local.set({ highlightsEnabled: enabled });
+  await syncMenus(enabled);
+  await syncContentScript();
 };
 
 // ---- what could not be sent waits here and is tried again every minute
@@ -26,11 +73,13 @@ const setWaiting = async (unsent) => {
   chrome.action.setBadgeBackgroundColor({ color: "#33041b" });
   chrome.action.setBadgeText({ text: unsent.length ? String(unsent.length) : "" });
 };
+const entryOf = (item) => (item && item.kind && item.body ? item : { kind: "links", body: item });
 const again = async () => {
   const unsent = await waiting();
   while (unsent.length) {
+    const { kind, body } = entryOf(unsent[0]);
     try {
-      await call("links", unsent[0]);
+      await call(kind, body);
     } catch (e) {
       if (e.later || e.code === 401) break;
     }
@@ -41,23 +90,45 @@ const again = async () => {
 // One thing at a time, so a link always arrives before its note.
 let line = Promise.resolve();
 const inLine = (job) => (line = line.then(job, job));
-const keep = (body) =>
+const sendQueued = (kind, body) =>
   inLine(async () => {
     if ((await waiting()).length) await again();
     try {
-      return await call("links", body);
+      return await call(kind, body);
     } catch (e) {
       if (!e.later) throw e;
-      await setWaiting([...(await waiting()), body]);
+      await setWaiting([...(await waiting()), kind === "links" ? body : { kind, body }]);
       return { waiting: true };
     }
   });
+const keep = (body) => sendQueued("links", body);
+const keepHighlight = (body) => sendQueued("highlights", body);
 chrome.alarms.onAlarm.addListener(() => inLine(again));
 
-// ---- the popup
+// ---- the popup, options page and content script
 const answer = {
   save: ({ link }) => keep(link),
+  highlight: ({ highlight }) => keepHighlight(highlight),
   undo: ({ id }) => call(`links/${id}/remove`, {}),
+  getSettings: async () => {
+    const s = await getSettings();
+    const hasHostPermission = (await chrome.permissions?.contains?.({ origins: ALL_URLS })) === true;
+    return { highlightsEnabled: s.highlightsEnabled, floatingHighlight: s.floatingHighlight, home: s.home, connected: !!(s.home && s.key), hasHostPermission };
+  },
+  setSettings: async ({ highlightsEnabled, floatingHighlight }) => {
+    const patch = {};
+    if (typeof highlightsEnabled === "boolean") patch.highlightsEnabled = highlightsEnabled;
+    if (typeof floatingHighlight === "boolean") patch.floatingHighlight = floatingHighlight;
+    await chrome.storage.local.set(patch);
+    const next = await getSettings();
+    if (typeof highlightsEnabled === "boolean") await syncMenus(next.highlightsEnabled);
+    await syncContentScript();
+    return { highlightsEnabled: next.highlightsEnabled, floatingHighlight: next.floatingHighlight };
+  },
+  syncContentScript: async () => {
+    await syncContentScript();
+    return {};
+  },
   // a good key is told that the link is missing, a bad one that it may not come in
   connect: async ({ home, key }) => {
     const codes = [];
@@ -100,18 +171,34 @@ chrome.runtime.onConnect.addListener((port) => {
   });
 });
 
-// ---- right-click on a page or on a link
+// ---- right-click on a page, a link or selected text
 const flash = (text) => {
   chrome.action.setBadgeBackgroundColor({ color: "#33041b" });
   chrome.action.setBadgeText({ text });
   setTimeout(() => waiting().then(setWaiting), 2500);
 };
-chrome.runtime.onInstalled.addListener(({ reason }) => {
+chrome.runtime.onInstalled.addListener(async ({ reason }) => {
   chrome.contextMenus.create({ id: "link", title: "Keep this link in Muninn", contexts: ["link"] });
   chrome.contextMenus.create({ id: "page", title: "Keep this page in Muninn", contexts: ["page"] });
+  const { highlightsEnabled } = await getSettings();
+  await syncMenus(highlightsEnabled);
+  await syncContentScript();
   if (reason === "install") chrome.tabs.create({ url: "popup.html" });
 });
+chrome.runtime.onStartup?.addListener(() => {
+  getSettings().then((s) => syncMenus(s.highlightsEnabled));
+  syncContentScript();
+});
 chrome.contextMenus.onClicked.addListener((info, tab) => {
+  if (info.menuItemId === "highlight") {
+    const text = (info.selectionText || "").trim();
+    if (!text) return;
+    keepHighlight({ url: info.pageUrl || tab.url, title: tab.title, text }).then(
+      (r) => r.waiting || flash("✓"),
+      () => flash("!"),
+    );
+    return;
+  }
   const link = info.menuItemId === "link" ? { url: info.linkUrl } : { url: tab.url, title: tab.title };
   keep(link).then(
     (r) => r.waiting || flash("✓"),

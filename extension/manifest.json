@@ -1,11 +1,13 @@
 {
   "manifest_version": 3,
   "name": "Muninn",
-  "version": "1.3",
-  "description": "Keep the page you are on, with a note.",
+  "version": "1.5",
+  "description": "Keep the page you are on, with a note or highlights.",
   "icons": { "16": "icon-16.png", "32": "icon-32.png", "48": "icon-48.png", "128": "icon-128.png" },
   "action": { "default_popup": "popup.html", "default_title": "Keep this page" },
+  "options_ui": { "page": "options.html", "open_in_tab": true },
   "background": { "service_worker": "background.js", "type": "module" },
   "commands": { "_execute_action": { "suggested_key": { "default": "Alt+M" } } },
-  "permissions": ["activeTab", "scripting", "storage", "contextMenus", "alarms"]
+  "permissions": ["activeTab", "scripting", "storage", "contextMenus", "alarms"],
+  "optional_host_permissions": ["<all_urls>"]
 }

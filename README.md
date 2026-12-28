@@ -2,8 +2,7 @@
 
 ![Muninn: a raven made of grains, with one feather for each link](docs/muninn.jpg)
 
-A personal library of links worth keeping, on a server of your own. Save a link from the phone, the browser or the page itself, and find it
-again by title, description, address or your own note. The newest 48 links are the flight feathers of a raven.
+A personal library of links and highlights worth keeping, on a server of your own. Save a link or passage from the phone, the browser or the page itself, and find it again by title, description, address, highlight or your own note. The newest 48 links are the flight feathers of a raven.
 
 Python standard library and SQLite on the server, plain HTML, CSS and JavaScript in the browser. Nothing to build. What is new in each version is in [CHANGELOG.md](CHANGELOG.md).
 
@@ -47,6 +46,20 @@ They can be typed in the note, on the phone too: `#sales` becomes a tag, `#later
 `#fav` makes it a favorite. Those at the end leave the note. In a request, `tags` is a list that adds to the tags the link
 has, `reading` is `later`, `read` or empty, and `fav` is true or false. Search finds tags as well.
 
+## Highlights
+
+Save selected text from any webpage with its source link, surrounding context and an optional note. Highlights from the same page
+attach to that link automatically, show up inside the link's page, and are indexed by search.
+
+The **Highlights** screen lets you search across all saved passages, edit their notes, remove them with undo, import a JSON array
+(such as `web-highlights.json`), and export everything as Markdown or JSON. Highlights are **on by default** and can be turned off
+or back on from **Highlights on/off** at the bottom of the library without deleting any saved data.
+
+The same save key works with `POST /api/highlights`:
+
+    curl https://example.com/muninn/api/highlights -H "Authorization: Bearer $MUNINN_KEY" \
+      -d '{"url": "https://example.com/post", "text": "A passage worth keeping", "note": "why"}'
+
 ## Let Claude tag them
 
 Muninn is also a connector for Claude (an MCP server, at `/mcp`). Claude can then tag the links that have no tags, find one from a
@@ -80,8 +93,13 @@ In Chrome, Brave, Edge or another Chromium browser: open `chrome://extensions`, 
 Load unpacked and pick `dist/muninn-extension`. A page opens and asks for a key.
 
 Pressing the raven, or Alt+M, keeps the page at once with its title and description. The note is optional and is saved
-even if the popup just closes. Right-click keeps a link without opening it. If the library cannot be reached, links and
-notes wait in the browser and are sent later. The number on the raven says how many are waiting.
+even if the popup just closes. Right-click keeps a link or saves selected text as a highlight without opening the popup. If the
+library cannot be reached, links, notes and highlights wait in the browser and are sent later. The number on the raven says how
+many are waiting.
+
+Open the extension's **Settings** page (from the setup page or right-click the icon → Options) to turn Highlights on or off, or
+opt in to the floating **Save highlight** button above selected text. The floating button is off by default and requests site
+access only when you enable it.
 
 ## The iPhone Shortcut
 
