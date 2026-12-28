@@ -526,18 +526,22 @@ class Claude(Running):
     def test_tagging_can_be_put_back(self):
         a, c = self.ids["a"], self.ids["c"]
         got = self.use("add_tags", links=[{"id": a, "tags": ["#Sales", "Cadence"]}, {"id": c, "tags": ["churn"]}, {"id": self.ids["d"], "tags": ["sales"]}])
-        self.assertEqual(got, {"changed": [{"id": a, "tags": ["sales", "cadence"], "before": ["sales"]}, {"id": c, "tags": ["churn"], "before": []}],
-                               "already_so": 1})
+        self.assertEqual(got, {"changed": [{"id": a, "added": ["cadence"]}, {"id": c, "added": ["churn"]}], "already_so": 1})
         self.assertEqual((self.tags()["a"], self.tags()["c"]), (["sales", "cadence"], ["churn"]))
-        self.use("remove_tags", links=[{"id": a, "tags": ["cadence"]}, {"id": c, "tags": ["churn"]}])
+        got = self.use("remove_tags", links=[{"id": a, "tags": ["cadence", "never had"]}, {"id": c, "tags": ["churn"]}])
+        self.assertEqual(got["changed"], [{"id": a, "taken_off": ["cadence"]}, {"id": c, "taken_off": ["churn"]}])
         self.assertEqual((self.tags()["a"], self.tags()["c"]), (["sales"], []))
 
     def test_one_mistake_changes_nothing(self):
         a, before = self.ids["a"], self.tags()
         good = {"id": a, "tags": ["new"]}
         for bad in ({"id": 999, "tags": ["x"]}, {"id": a, "tags": [" # "]}, {"id": a, "tags": "x"}, {"id": "1", "tags": ["x"]}, {"id": True, "tags": ["x"]},
-                    {"id": a, "tags": [f"t{i}" for i in range(20)]}, "x"):
+                    {"id": a, "tags": [f"t{i}" for i in range(20)]}, {"id": self.ids["c"], "tags": [f"t{i}" for i in range(21)]},
+                    {"id": a, "tags": ["x" * 41]}, "x"):
             self.assertIsInstance(self.use("add_tags", links=[good, bad]), str, bad)
+        self.assertIsInstance(self.use("remove_tags", links=[{"id": a, "tags": [f"t{i}" for i in range(20)] + ["sales"]}]), str)
+        with unittest.mock.patch.object(server, "MAX_ANSWER", 20):
+            self.assertIn("fewer links", self.use("add_tags", links=[good]))
         for name, args in (("add_tags", {}), ("add_tags", {"links": [good] * 201}), ("list_links", {"limit": 0}), ("list_links", {"limit": True}),
                            ("list_links", {"reading": "x"}), ("list_links", {"after": 999}), ("list_links", {"tag": "sales"}), ("list_tags", {"x": 1}),
                            ("rename_tag", {"tag": "nope", "name": "x"}), ("rename_tag", {"tag": "sales", "name": "Sales"}),
@@ -547,10 +551,11 @@ class Claude(Running):
 
     def test_renaming_and_joining(self):
         got = self.use("rename_tag", tag="pricing", name="Money")
-        self.assertEqual((got["tag"], got["joined"], got["links"], got["changed"]), ("money", False, 1, [{"id": self.ids["b"], "before": ["pricing"]}]))
+        self.assertEqual(got, {"tag": "money", "joined": False, "links": 1})
+        self.use("add_tags", links=[{"id": self.ids["b"], "tags": ["outbound"]}])
         got = self.use("rename_tag", tag="outbound", name="sales")
-        self.assertEqual((got["joined"], got["links"], got["changed"]), (True, 2, [{"id": self.ids["d"], "before": ["sales", "outbound"]}]))
-        self.assertEqual(self.tags(), {"a": ["sales"], "b": ["money"], "c": [], "d": ["sales"]})
+        self.assertEqual(got, {"tag": "sales", "joined": True, "links": 3, "had_only_the_old_one": [self.ids["b"]], "had_both": [self.ids["d"]]})
+        self.assertEqual(self.tags(), {"a": ["sales"], "b": ["money", "sales"], "c": [], "d": ["sales"]})
 
 
 class Shortcut(Running):

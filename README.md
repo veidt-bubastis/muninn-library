@@ -65,7 +65,7 @@ give `authorization` the value `Bearer` and the key. Request headers are in beta
 | `add_tags` | adds tags to up to 200 links at once and keeps those they have |
 | `remove_tags`, `rename_tag` | take tags off, or rename one everywhere. Giving a tag the name of another joins the two |
 
-Every change answers with the tags each link had before, so Claude can put them back in the same conversation. The key opens nothing
+Every change answers with what it did to each link, so Claude can put it back in the same conversation. The key opens nothing
 else: it cannot remove or save a link or make keys, and removing it on the page ends the connection. What Claude reads, notes included,
 goes to Claude.
 
