@@ -137,6 +137,7 @@ const keepPage = async () => {
     leave("Kept"); // closing sends the note and the marks
   };
   $("cn").focus();
+  $("copt").onclick = () => chrome.runtime.openOptionsPage();
 
   try {
     got = await ask({ do: "save", link });

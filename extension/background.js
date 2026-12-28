@@ -1,7 +1,4 @@
 // Everything that talks to the library. It outlives the popup, so closing the popup never loses a note.
-const SCRIPT_ID = "muninn-highlighter";
-const ALL_URLS = ["<all_urls>"];
-
 const call = async (path, body, to) => {
   const { home, key } = to || (await chrome.storage.local.get(["home", "key"]));
   if (!home || !key) throw Object.assign(new Error("Muninn is not connected yet."), { code: 401 });
@@ -24,9 +21,9 @@ const call = async (path, body, to) => {
   throw Object.assign(new Error(got.error || "Muninn did not answer properly."), { code: r.status, later: r.status >= 500 });
 };
 
-// ---- settings: Highlights (on by default) and floating button (user chooses)
+// ---- settings: Highlights and floating button (both on by default, can be turned off)
 const getSettings = async () =>
-  chrome.storage.local.get({ highlightsEnabled: true, floatingHighlight: false, home: "", key: "" });
+  chrome.storage.local.get({ highlightsEnabled: true, floatingHighlight: true, home: "", key: "" });
 
 const syncMenus = async (enabled) => {
   if (!chrome.contextMenus) return;
@@ -40,29 +37,11 @@ const syncMenus = async (enabled) => {
   }
 };
 
-const syncContentScript = async () => {
-  if (!chrome.scripting?.registerContentScripts) return;
-  const { highlightsEnabled, floatingHighlight } = await getSettings();
-  const granted = (await chrome.permissions?.contains?.({ origins: ALL_URLS })) === true;
-  const want = highlightsEnabled && floatingHighlight && granted;
-  try {
-    const existing = await chrome.scripting.getRegisteredContentScripts({ ids: [SCRIPT_ID] });
-    if (want && !existing.length) {
-      await chrome.scripting.registerContentScripts([
-        { id: SCRIPT_ID, matches: ALL_URLS, js: ["content.js"], runAt: "document_idle", persistAcrossSessions: true },
-      ]);
-    } else if (!want && existing.length) {
-      await chrome.scripting.unregisterContentScripts({ ids: [SCRIPT_ID] });
-    }
-  } catch {}
-};
-
 const applyHighlightsFlag = async (enabled) => {
   const cur = await getSettings();
   if (cur.highlightsEnabled === enabled) return;
   await chrome.storage.local.set({ highlightsEnabled: enabled });
   await syncMenus(enabled);
-  await syncContentScript();
 };
 
 // ---- what could not be sent waits here and is tried again every minute
@@ -112,8 +91,7 @@ const answer = {
   undo: ({ id }) => call(`links/${id}/remove`, {}),
   getSettings: async () => {
     const s = await getSettings();
-    const hasHostPermission = (await chrome.permissions?.contains?.({ origins: ALL_URLS })) === true;
-    return { highlightsEnabled: s.highlightsEnabled, floatingHighlight: s.floatingHighlight, home: s.home, connected: !!(s.home && s.key), hasHostPermission };
+    return { highlightsEnabled: s.highlightsEnabled, floatingHighlight: s.floatingHighlight, home: s.home, connected: !!(s.home && s.key) };
   },
   setSettings: async ({ highlightsEnabled, floatingHighlight }) => {
     const patch = {};
@@ -122,12 +100,7 @@ const answer = {
     await chrome.storage.local.set(patch);
     const next = await getSettings();
     if (typeof highlightsEnabled === "boolean") await syncMenus(next.highlightsEnabled);
-    await syncContentScript();
     return { highlightsEnabled: next.highlightsEnabled, floatingHighlight: next.floatingHighlight };
-  },
-  syncContentScript: async () => {
-    await syncContentScript();
-    return {};
   },
   // a good key is told that the link is missing, a bad one that it may not come in
   connect: async ({ home, key }) => {
@@ -182,12 +155,10 @@ chrome.runtime.onInstalled.addListener(async ({ reason }) => {
   chrome.contextMenus.create({ id: "page", title: "Keep this page in Muninn", contexts: ["page"] });
   const { highlightsEnabled } = await getSettings();
   await syncMenus(highlightsEnabled);
-  await syncContentScript();
   if (reason === "install") chrome.tabs.create({ url: "popup.html" });
 });
 chrome.runtime.onStartup?.addListener(() => {
   getSettings().then((s) => syncMenus(s.highlightsEnabled));
-  syncContentScript();
 });
 chrome.contextMenus.onClicked.addListener((info, tab) => {
   if (info.menuItemId === "highlight") {

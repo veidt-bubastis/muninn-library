@@ -83,8 +83,8 @@ const attach = async (url) => {
     assert.ok(s.includes(from), from);
     fs.writeFileSync(p, s.replace(from, to));
   };
-  // a click on the button lets the extension read that tab; a script cannot click it, so the test site is allowed instead
-  change("manifest.json", '"alarms"]', '"alarms"], "host_permissions": ["https://site.test/*"]');
+  // host_permissions in manifest.json already allows reading the test site
+  assert.ok(fs.readFileSync(path.join(folder, "manifest.json"), "utf8").includes('"<all_urls>"'));
 
   const context = await chromium.launchPersistentContext(tmp("muninn-profile-"), {
     channel: "chromium",

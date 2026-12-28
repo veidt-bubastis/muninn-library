@@ -1,4 +1,3 @@
-const ALL_URLS = { origins: ["<all_urls>"] };
 const $ = (id) => document.getElementById(id);
 
 const ask = async (m) => {
@@ -7,12 +6,12 @@ const ask = async (m) => {
   return r;
 };
 
-let state = { highlightsEnabled: true, floatingHighlight: false, home: "", hasHostPermission: false };
+let state = { highlightsEnabled: true, floatingHighlight: true, home: "" };
 
 const render = () => {
   $("hl-toggle").setAttribute("aria-pressed", state.highlightsEnabled);
   $("hl-toggle").textContent = state.highlightsEnabled ? "On" : "Off";
-  const flOn = state.highlightsEnabled && state.floatingHighlight && state.hasHostPermission;
+  const flOn = state.highlightsEnabled && state.floatingHighlight;
   $("fl-toggle").setAttribute("aria-pressed", flOn);
   $("fl-toggle").textContent = flOn ? "On" : "Off";
   $("fl-toggle").disabled = !state.highlightsEnabled;
@@ -31,32 +30,17 @@ $("hl-toggle").onclick = async () => {
   const next = !state.highlightsEnabled;
   state = { ...state, ...(await ask({ do: "setSettings", highlightsEnabled: next })) };
   $("opt-msg").textContent = next
-    ? "Highlights are on. Right-click selected text to save a highlight."
+    ? "Highlights are on. Select text on any page or right-click to save a highlight."
     : "Highlights are off. Saved highlights stay in your library.";
   render();
 };
 
 $("fl-toggle").onclick = async () => {
-  const want = !(state.floatingHighlight && state.hasHostPermission);
-  $("opt-msg").textContent = "";
-  if (want) {
-    const granted = await chrome.permissions.request(ALL_URLS);
-    if (!granted) {
-      $("opt-msg").textContent = "Permission not granted. Right-click saving still works everywhere.";
-      state.hasHostPermission = false;
-      state.floatingHighlight = false;
-      await ask({ do: "setSettings", floatingHighlight: false });
-      return render();
-    }
-    state.hasHostPermission = true;
-    state.floatingHighlight = true;
-    await ask({ do: "setSettings", floatingHighlight: true });
-    $("opt-msg").textContent = "Floating button turned on for open pages you load next.";
-  } else {
-    state.floatingHighlight = false;
-    await ask({ do: "setSettings", floatingHighlight: false });
-    $("opt-msg").textContent = "Floating button turned off. Right-click saving still works.";
-  }
+  const next = !state.floatingHighlight;
+  state = { ...state, ...(await ask({ do: "setSettings", floatingHighlight: next })) };
+  $("opt-msg").textContent = next
+    ? "Floating button is on for selected text."
+    : "Floating button is off. Right-click saving still works everywhere.";
   render();
 };
 
