@@ -826,10 +826,19 @@ const marks = () => {
   $("td").setAttribute("aria-pressed", cur.reading === "later");
   $("rd").setAttribute("aria-pressed", cur.reading === "read");
   $("fv").setAttribute("aria-pressed", cur.fav);
-  const n = !!cur.note.trim();
-  if (!n) cur.ring = false;
-  $("rad").textContent = cur.ring ? "Marked for Radar" : n ? "Mark for Radar" : "Add a note to mark for Radar";
-  $("rad").disabled = !n;
+  const st = cur.ring ? cur.radarStatus : "";
+  $("rad").textContent =
+    st === "sent"
+      ? "Sent to Radar"
+      : st === "pending"
+        ? "Sending to Radar…"
+        : st === "failed"
+          ? "Radar failed"
+          : cur.ring
+            ? "Marked for Radar"
+            : "Mark for Radar";
+  $("rad").title = st === "failed" && cur.radarError ? cur.radarError : "";
+  $("rad").disabled = false;
   $("rad").setAttribute("aria-pressed", cur.ring);
 };
 const tagRow = () => {
@@ -1595,13 +1604,19 @@ const later = (x) => {
   clearTimeout(unsent.get(x));
   unsent.set(x, setTimeout(flush, 700));
 };
-const change = (x) => ({ note: x.note, radar: x.ring && !!x.note.trim(), reading: x.reading, fav: x.fav, tags: x.tags });
+const change = (x) => ({ note: x.note, radar: x.ring, reading: x.reading, fav: x.fav, tags: x.tags });
 const flush = async () => {
   for (const x of [...unsent.keys()]) {
     clearTimeout(unsent.get(x));
     const sent = JSON.stringify(change(x));
     try {
-      await send("links/" + x.id, JSON.parse(sent));
+      const got = await send("links/" + x.id, JSON.parse(sent));
+      if (got && got.link) {
+        x.radarStatus = got.link.radar_status || "";
+        x.radarError = got.link.radar_error || "";
+        if (cur === x && mode === "open") marks();
+        if (x.radarStatus === "pending") soon(1);
+      }
       if (JSON.stringify(change(x)) === sent) unsent.delete(x);
     } catch (e) {
       tell("Your change is not saved yet. " + e.message, "Try again", flush);
@@ -1642,7 +1657,7 @@ const refresh = async () => {
       rev = got.rev;
       redraw();
     } else if (mode === "home" && !cur) say();
-    soon(items.some((x) => x.status === "pending") ? Math.min(15, wait * 1.4) : 30);
+    soon(items.some((x) => x.status === "pending" || x.radarStatus === "pending") ? Math.min(15, wait * 1.4) : 30);
   } catch (e) {
     if (e.code === 401) return to("door");
     if (!ready) {

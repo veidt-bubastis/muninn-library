@@ -99,16 +99,15 @@ const keepPage = async () => {
     marks = {}, // only the ones that were pressed, so the others stay as they are in the library
     is = (id) => $(id).getAttribute("aria-pressed") === "true",
     press = (id, yes) => $(id).setAttribute("aria-pressed", yes),
-    draft = () => ({ url: front.url, note: $("cn").value.trim(), radar: is("cr"), ...marks }),
+    draft = () => ({ url: front.url, note: $("cn").value.trim(), ...marks }),
     tell = () => port.postMessage(draft());
   let got;
   $("cn").oninput = () => {
-    $("cr").disabled = !$("cn").value.trim();
-    if ($("cr").disabled) press("cr", false);
     tell();
   };
   $("cr").onclick = () => {
-    press("cr", !is("cr"));
+    press("cr", (marks.radar = !is("cr")));
+    marks.radar_explicit = true;
     tell();
   };
   $("cs").onclick = () => {
@@ -153,6 +152,7 @@ const keepPage = async () => {
   x = make(got.link);
   if (!("reading" in marks)) reading(x.reading);
   if (!("fav" in marks)) press("cs", x.fav);
+  if (!("radar" in marks)) press("cr", x.ring);
   if (got.already) {
     $("cf").querySelector("label").textContent = x.note ? "Add to your note" : "Why keep it?";
     return show("Kept before", x.name, `${x.src}, saved ${x.day}`);

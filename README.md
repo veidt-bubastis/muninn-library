@@ -145,6 +145,9 @@ A link without a picture gets a feather and colours of its own, always the same 
 | `MUNINN_IP_HEADER` | the header where your proxy writes the visitor's address, for counting wrong passwords | everyone counts as one |
 | `MUNINN_INSECURE` | `1` lets the sign-in work without https, on your own machine | https only |
 | `MUNINN_RADAR` | `1` shows a "Mark for Radar" button, a mark for links to send on elsewhere | hidden |
+| `MUNINN_RADAR_URL` | endpoint that receives links marked for Radar (for GTM Radar: `https://thegtmfrontier.com/api/radar/referrals`) | none (local mark only) |
+| `MUNINN_RADAR_TOKEN` | bearer token sent to `MUNINN_RADAR_URL` | none |
+| `MUNINN_RADAR_LANG` | default language sent with Radar referrals (`pt` or `en`) | `pt` |
 
 ## Tests
 
