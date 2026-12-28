@@ -1831,7 +1831,7 @@ const pt = (e) => {
   const b = cv.getBoundingClientRect();
   return [((e.clientX - b.left) * W) / b.width, ((e.clientY - b.top) * H) / b.height];
 };
-cv.addEventListener("pointermove", (e) => {
+const onMove = (e) => {
   const [x, y] = pt(e);
   if (dn && Math.hypot(x - dn.x, y - dn.y) > 8) dn.moved = true;
   if (dn?.moved) {
@@ -1847,14 +1847,14 @@ cv.addEventListener("pointermove", (e) => {
     }
     cv.style.cursor = f || body(x, y) ? "pointer" : "grab";
   } else cv.style.cursor = "grab";
-});
-cv.addEventListener("pointerdown", (e) => {
+};
+const onDown = (e) => {
   if (mode === "open" && e.pointerType === "touch") return;
   const [x, y] = pt(e);
   dn = { x, y, d: [...drag], was: cur, t: e.pointerType };
-  cv.setPointerCapture(e.pointerId);
-});
-cv.addEventListener("pointerup", (e) => {
+  e.currentTarget.setPointerCapture?.(e.pointerId);
+};
+const onUp = (e) => {
   const d = dn;
   dn = null;
   if (!d || d.moved) return;
@@ -1872,12 +1872,18 @@ cv.addEventListener("pointerup", (e) => {
       cur = null;
       say();
     }
-  } else if (mode === "open") pluck(cur.slot + 5);
-});
-$("open").addEventListener("click", (e) => {
-  if (e.target === $("open") && mode === "open" && cur) pluck(cur.slot + 5);
-});
+  } else if (mode === "open" && cur) pluck(cur.slot + 5);
+};
+cv.addEventListener("pointermove", onMove);
+cv.addEventListener("pointerdown", onDown);
+cv.addEventListener("pointerup", onUp);
 cv.addEventListener("pointercancel", () => (dn = null));
+for (const page of document.querySelectorAll(".page")) {
+  page.addEventListener("pointerdown", (e) => e.target === page && e.pointerType !== "touch" && onDown(e));
+  page.addEventListener("pointermove", (e) => (dn || e.target === page) && e.pointerType !== "touch" && onMove(e));
+  page.addEventListener("pointerup", (e) => dn && e.pointerType !== "touch" && onUp(e));
+  page.addEventListener("pointercancel", () => (dn = null));
+}
 const swing = (d) => {
   const i = shown.indexOf(cur),
     x = shown[(i + d + shown.length) % shown.length] || shown[0];

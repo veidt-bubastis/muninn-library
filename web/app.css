@@ -480,14 +480,14 @@ textarea::placeholder {
 }
 .page {
   position: absolute;
-  inset: 0;
+  inset: 72px 0 0;
   pointer-events: auto;
   overflow-y: auto;
   overflow-x: hidden;
   -webkit-overflow-scrolling: touch;
   overscroll-behavior-y: contain;
   touch-action: pan-y;
-  padding: 84px 64px 44px;
+  padding: 12px 64px 44px;
   scrollbar-width: none;
 }
 .page > div {
@@ -1156,7 +1156,8 @@ mark {
     max-height: 23cqh;
   }
   .page {
-    padding: 62px 20px 0;
+    inset: 62px 0 0;
+    padding: 0 20px 0;
   }
   .page > div {
     width: 100%;
