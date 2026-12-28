@@ -1610,7 +1610,13 @@ const flush = async () => {
     clearTimeout(unsent.get(x));
     const sent = JSON.stringify(change(x));
     try {
-      await send("links/" + x.id, JSON.parse(sent));
+      const got = await send("links/" + x.id, JSON.parse(sent));
+      if (got && got.link) {
+        x.radarStatus = got.link.radar_status || "";
+        x.radarError = got.link.radar_error || "";
+        if (cur === x && mode === "open") marks();
+        if (x.radarStatus === "pending") soon(1);
+      }
       if (JSON.stringify(change(x)) === sent) unsent.delete(x);
     } catch (e) {
       tell("Your change is not saved yet. " + e.message, "Try again", flush);

@@ -718,15 +718,18 @@ class RadarSender(threading.Thread):
     def one(self, c, link_id):
         if not (RADAR_URL and RADAR_TOKEN):
             return
-        row = c.execute("SELECT * FROM links WHERE id=? AND removed IS NULL AND radar=1", (link_id,)).fetchone()
-        if not row or row["radar_status"] == "sent":
+        row = c.execute(
+            "SELECT * FROM links WHERE id=? AND removed IS NULL AND radar=1 AND radar_status='pending'",
+            (link_id,),
+        ).fetchone()
+        if not row:
             return
         ok, ref_id, err, retryable = send_to_radar(row)
         tries = row["radar_tries"] + 1
         requeue = False
         with LOCK:
             cur = c.execute("SELECT radar, radar_status FROM links WHERE id=? AND removed IS NULL", (link_id,)).fetchone()
-            if not cur or not cur["radar"] or cur["radar_status"] == "sent":
+            if not cur or not cur["radar"] or cur["radar_status"] != "pending":
                 return
             if ok:
                 c.execute(
@@ -946,13 +949,15 @@ def flag(body, name, now):
     return value
 
 
-def save_link(c, body, via):
+def save_link(c, body, via, enqueue=None):
     """Save first, read the page later. Saving the same page again never makes a second copy."""
     url = clean_url(first_url(body.get("url") or body.get("text")))
     note, reading, fav, tags = split_note(text(body.get("note"), 2000))
     reading, fav = reading or body.get("reading"), fav or body.get("fav")
     radar = body.get("radar") is True
+    unmark_radar = body.get("radar") is False
     tags = clean_tags(body.get("tags") or []) + tags
+    queued = False
     with LOCK:
         row = c.execute("SELECT * FROM links WHERE key=?", (canonical(url),)).fetchone()
         already = bool(row and row["removed"] is None)
@@ -980,10 +985,19 @@ def save_link(c, body, via):
             cur_radar = get_link(c, link_id)["radar_status"]
             if RADAR_URL and RADAR_TOKEN and cur_radar not in ("sent", "pending"):
                 c.execute("UPDATE links SET radar=1, radar_status='pending', radar_error='', radar_tries=0 WHERE id=?", (link_id,))
+                queued = True
             else:
                 c.execute("UPDATE links SET radar=1 WHERE id=?", (link_id,))
+        elif unmark_radar:
+            cur_radar = get_link(c, link_id)["radar_status"]
+            if cur_radar != "sent":
+                c.execute("UPDATE links SET radar=0, radar_status='', radar_error='', radar_tries=0 WHERE id=?", (link_id,))
+            else:
+                c.execute("UPDATE links SET radar=0 WHERE id=?", (link_id,))
         bump(c)
         c.commit()
+    if queued and enqueue:
+        enqueue(link_id)
     return present(get_link(c, link_id)), already
 
 
@@ -993,7 +1007,8 @@ def may_undo(c, link_id, via):
     return row["via"] == via and time.time() - row["added"] < UNDO_SECONDS
 
 
-def edit_link(c, link_id, body):
+def edit_link(c, link_id, body, enqueue=None):
+    queued = False
     with LOCK:
         row = get_link(c, link_id)
         note = text(body["note"], 2000) if "note" in body else row["note"]
@@ -1005,6 +1020,7 @@ def edit_link(c, link_id, body):
             explicit_retry = body.get("radar") is True and radar_status == ""
             if RADAR_URL and RADAR_TOKEN and radar_status not in ("sent", "pending") and (turned_on or explicit_retry):
                 radar_status, radar_error, radar_tries = "pending", "", 0
+                queued = True
         elif radar_status != "sent":
             radar_status, radar_error, radar_tries = "", "", 0
         c.execute("UPDATE links SET note=?, radar=?, radar_status=?, radar_error=?, radar_tries=?, fav=?, tags=? WHERE id=?",
@@ -1012,6 +1028,8 @@ def edit_link(c, link_id, body):
         set_reading(c, link_id, body.get("reading", row["reading"]))
         bump(c)
         c.commit()
+    if queued and enqueue:
+        enqueue(link_id)
     return present(get_link(c, link_id))
 
 
@@ -1477,11 +1495,9 @@ class Handler(BaseHTTPRequestHandler):
         if self.via is None:
             raise Bad("Sign in first.", 401)
         if path == "/api/links":
-            link, already = save_link(c, body, self.via)
+            link, already = save_link(c, body, self.via, enqueue=self.server.radar.add)
             if link["status"] == "pending" and not already:
                 self.server.reader.add(link["id"])
-            if link["radar"] and link["radar_status"] == "pending" and RADAR_URL and RADAR_TOKEN:
-                self.server.radar.add(link["id"])
             return self.send(200, {"link": link, "already": already, "radar": RADAR, "highlights_enabled": highlights_enabled(c)})
         if path == "/api/highlights":
             hl, link, already = save_highlight(c, body, self.via)
@@ -1532,10 +1548,11 @@ class Handler(BaseHTTPRequestHandler):
             raise Bad("not found", 404)
         link_id = int(m.group(1))
         if m.group(2):
-            return self.send(200, {"link": set_removed(c, link_id, m.group(2) == "/remove")})
-        link = edit_link(c, link_id, body)
-        if link["radar"] and link["radar_status"] == "pending" and RADAR_URL and RADAR_TOKEN:
-            self.server.radar.add(link["id"])
+            link = set_removed(c, link_id, m.group(2) == "/remove")
+            if m.group(2) == "/restore" and link["radar"] and link["radar_status"] == "pending" and RADAR_URL and RADAR_TOKEN:
+                self.server.radar.add(link_id)
+            return self.send(200, {"link": link})
+        link = edit_link(c, link_id, body, enqueue=self.server.radar.add)
         self.send(200, {"link": link})
 
     def for_claude(self, c, body):

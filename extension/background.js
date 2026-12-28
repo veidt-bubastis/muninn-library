@@ -167,7 +167,7 @@ chrome.runtime.onConnect.addListener((port) => {
   let draft = null;
   port.onMessage.addListener((d) => (draft = d));
   port.onDisconnect.addListener(() => {
-    if (draft && (draft.note || "reading" in draft || "fav" in draft)) keep(draft).catch(() => flash("!"));
+    if (draft && (draft.note || "reading" in draft || "fav" in draft || "radar" in draft)) keep(draft).catch(() => flash("!"));
   });
 });
 

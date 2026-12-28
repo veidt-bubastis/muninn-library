@@ -897,6 +897,29 @@ class RadarDeliveryTests(Running):
         self.wait_for(lambda: self.links_by_url()["https://a.com/boom"]["radar_status"] == "failed")
         self.assertEqual(len(self.received), 3)
         self.assertIn("500", self.links_by_url()["https://a.com/boom"]["radar_error"])
+        # stale queued jobs must not resend a failed link
+        self.srv.radar.add(one["id"])
+        self.srv.radar.jobs.join()
+        self.assertEqual(len(self.received), 3)
+
+    def test_restore_reenqueues_pending_link_and_save_can_unmark(self):
+        one = self.save("https://a.com/restore", note="keep")["link"]
+        self.call(f"/api/links/{one['id']}", {"radar": True})
+        self.wait_for(lambda: self.links_by_url()["https://a.com/restore"]["radar_status"] == "sent")
+        self.assertEqual(len(self.received), 1)
+        # unmark via save_link and confirm radar flag turns off
+        got = self.call("/api/links", {"url": "https://a.com/restore", "radar": False})[1]["link"]
+        self.assertFalse(got["radar"])
+
+        # simulate a link removed while still pending, then restored
+        two = self.save("https://a.com/restore-pending", note="retry on restore")["link"]
+        c = server.db()
+        c.execute("UPDATE links SET radar=1, radar_status='pending', radar_tries=0, removed=? WHERE id=?", (time.time(), two["id"]))
+        c.commit()
+        c.close()
+        self.call(f"/api/links/{two['id']}/restore", {})
+        self.wait_for(lambda: self.links_by_url()["https://a.com/restore-pending"]["radar_status"] == "sent")
+        self.assertEqual(len(self.received), 2)
 
 
 if __name__ == "__main__":
