@@ -25,7 +25,7 @@ Make a key on the page (Connect a phone or browser). It comes with the address o
 
 `url` can also be a sentence with a link in it, which is what phones often share. `title` and `desc` are optional: a
 browser that already has the page open can send them. A key can save links, and take back a link it saved in the
-last ten minutes. It cannot read the library.
+last ten minutes. It cannot read the library. The one for Claude, below, is another kind.
 
 The answer comes at once, `{"link": {...}, "already": false}`, and the page is read afterwards. Saving the same page
 twice never makes a second copy. A new note is added to the old one.
@@ -46,6 +46,31 @@ Favorites keeps only the favorites among those. Press a tag again to take it off
 They can be typed in the note, on the phone too: `#sales` becomes a tag, `#later` or `#read` says where you are with it, and
 `#fav` makes it a favorite. Those at the end leave the note. In a request, `tags` is a list that adds to the tags the link
 has, `reading` is `later`, `read` or empty, and `fav` is true or false. Search finds tags as well.
+
+## Let Claude tag them
+
+Muninn is also a connector for Claude (an MCP server, at `/mcp`). Claude can then tag the links that have no tags, find one from a
+half-remembered description, and suggest which tags to join. You ask in Claude, on your own plan. Muninn itself holds no AI key.
+
+Press Connect Claude on the page and make a key. Then, in Claude Code:
+
+    claude mcp add --transport http muninn https://example.com/muninn/mcp --header "Authorization: Bearer $MUNINN_KEY"
+
+In the Claude apps: Customize, Connectors, add a custom connector with the same address, choose No sign-in, and under Request headers
+give `authorization` the value `Bearer` and the key. Request headers are in beta there, and not every account has them yet.
+
+| Tool | What it does |
+| --- | --- |
+| `list_tags`, `list_links` | read: tags with their counts, and links by words, tag, reading or favorite, or those without a tag |
+| `add_tags` | adds tags to up to 200 links at once and keeps those they have |
+| `remove_tags`, `rename_tag` | take tags off, or rename one everywhere. Giving a tag the name of another joins the two |
+
+Every change answers with what it did to each link, so Claude can put it back in the same conversation. The key opens nothing
+else: it cannot remove or save a link or make keys, and removing it on the page ends the connection. What Claude reads, notes included,
+goes to Claude.
+
+Allowing `add_tags` without asking, and leaving the last two on asking, is enough for a scheduled task such as "every Monday, tag the
+new links in Muninn and tell me which tags you would join".
 
 ## The browser extension
 

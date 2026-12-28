@@ -1552,7 +1552,7 @@ const keys = async () => {
     $("kl").innerHTML = tokens
       .map(
         (t) =>
-          `<li><span><b>${esc(t.name)}</b> ${t.used ? "last saved " + day(t.used) : "not used yet"}</span><button class="txt" type="button">Remove</button></li>`,
+          `<li><span><b>${esc(t.name)}</b> ${t.claude ? "reads and tags, " : ""}${t.used ? (t.claude ? "last used " : "last saved ") + day(t.used) : "not used yet"}</span><button class="txt" type="button">Remove</button></li>`,
       )
       .join("");
     [...$("kl").children].forEach((li, i) => {
@@ -1575,22 +1575,37 @@ const keys = async () => {
     $("kb").textContent = e.message;
   }
 };
-$("link").onclick = () => to("keys");
+// One page for both kinds of key: those that save, and the one for Claude.
+let claude = false;
+const connect = (yes) => {
+  claude = yes;
+  $("keys").classList.toggle("for-claude", yes);
+  $("kh").textContent = yes ? "Claude" : "Keys";
+  $("kq").textContent = yes ? "Name of this connection" : "Name of the phone or browser";
+  $("kn").value = yes ? "Claude" : "";
+  $("kn").placeholder = yes ? "Claude" : "iPhone";
+  $("kal").textContent = yes ? "Address for Claude" : "Address of this library";
+  $("ktl").textContent = yes ? "Value of authorization. It is shown only now." : "Your new key. It is shown only now.";
+  $("ka").value = new URL(yes ? "./mcp" : "./", location.href.split("#")[0]).href;
+  to("keys");
+};
+$("link").onclick = () => connect(false);
+$("linkc").onclick = () => connect(true);
 $("kx").onclick = home;
 $("kf").onsubmit = async (e) => {
   e.preventDefault();
   $("kb").textContent = "";
   try {
-    const { token } = await send("tokens", { name: $("kn").value });
+    const { token } = await send("tokens", { name: $("kn").value, claude });
     $("kn").value = "";
-    $("kt").value = token;
+    $("kt").value = (claude ? "Bearer " : "") + token; // Claude sends the header as it is written
     $("ks").hidden = false;
-    keys();
+    await keys();
+    $("ks").scrollIntoView({ block: "end" });
   } catch (err) {
     $("kb").textContent = err.message;
   }
 };
-$("ka").value = new URL("./", location.href.split("#")[0]).href;
 for (const [button, field, words] of [
   ["kac", "ka", "Copy the address"],
   ["kc", "kt", "Copy the key"],

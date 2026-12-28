@@ -109,6 +109,32 @@ const until = async (what, check) => {
     assert.equal(await d.inputValue("#ka"), home);
     await d.run(30);
     await d.shot("4-keys");
+
+    // ---- a key for Claude, which reads and tags and does nothing else
+    await d.click("#kx");
+    await d.click("#linkc");
+    assert.equal(await d.text("#kh"), "Claude");
+    assert.ok(!(await d.isVisible("#kt")), "the key made before is gone from the page");
+    await d.click("#kf button");
+    await until("key for Claude shown", async () => /^Bearer muninn_/.test(await d.inputValue("#kt")));
+    assert.equal(await d.inputValue("#ka"), home + "mcp");
+    await until("both keys listed", async () => /iPhone.*Claude.*reads and tags/s.test(await d.text("#kl")));
+    await d.run(30);
+    await until(
+      "the new key is in sight",
+      async () => (await d.locator("#ks").boundingBox()).y + (await d.locator("#ks").boundingBox()).height <= 900,
+    );
+    await d.shot("4-claude");
+    const told = await fetch(home + "mcp", {
+      method: "POST",
+      headers: { Authorization: await d.inputValue("#kt") },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "list_links", arguments: {} } }),
+    });
+    assert.equal(JSON.parse((await told.json()).result.content[0].text).links[0].url, "https://site.test/first");
+    await d.click("#kx");
+    await d.click("#link");
+    assert.equal(await d.text("#kh"), "Keys");
+    assert.equal(await d.inputValue("#ka"), home);
     const save = async (body) => {
       const r = await fetch(home + "api/links", {
         method: "POST",
@@ -433,7 +459,7 @@ const until = async (what, check) => {
     await m.run();
     assert.notEqual(await m.text("#at"), at, "a swipe goes to the next link");
     await m.waitForTimeout(700); // Chrome itself drops a tap this soon after a swipe
-    for (const id of ["#link", "#plus"]) {
+    for (const id of ["#link", "#linkc", "#plus"]) {
       await m.tap("#home");
       await m.tap(id);
       await m.run(60);
@@ -441,6 +467,11 @@ const until = async (what, check) => {
       await m.shot(id.slice(1));
     }
     await m.tap("#home");
+    const foot = await m.evaluate(() => [...document.querySelectorAll("#foot button")].map((b) => b.getBoundingClientRect()));
+    assert.ok(
+      foot.every((b) => b.right <= 390 && (!b.height || b.height < 50)),
+      "the row at the bottom is one line and fits",
+    );
     await m.tap("#bye");
     await m.waitForSelector("#door:not([hidden])");
     assert.equal(await m.evaluate(async () => (await fetch("api/links")).status), 401);

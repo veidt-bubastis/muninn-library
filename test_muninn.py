@@ -1,4 +1,5 @@
 """python3 -m unittest test_muninn: the server against a temporary database, with the network replaced."""
+import base64
 import contextlib
 import email
 import io
@@ -11,6 +12,7 @@ import tempfile
 import threading
 import types
 import unittest
+import unittest.mock
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -381,6 +383,185 @@ class App(Running):
         self.assertEqual(list(server.ATTEMPTS), [])
 
 
+class Claude(Running):
+    """The connector, spoken to as Claude does it: in the version of today and in the older ones."""
+
+    def setUp(self):
+        super().setUp()
+        self.key = self.call("/api/tokens", {"name": "Claude", "claude": True})[1]["token"]
+        self.ids = {}
+        for path, note in (("a", "Cadence that works #sales"), ("b", "Precificação #pricing"), ("c", "why teams churn"), ("d", "#sales #outbound")):
+            self.ids[path] = self.save(f"https://site.test/{path}", note=note)["link"]["id"]
+
+    def post(self, body, key=None, **headers):
+        h = {"Authorization": f"Bearer {key or self.key}", "Content-Type": "application/json", **headers}
+        req = urllib.request.Request(self.base + "/mcp", json.dumps(body).encode(), h)
+        try:
+            with urllib.request.urlopen(req) as r:
+                code, raw = r.status, r.read()
+        except urllib.error.HTTPError as e:
+            code, raw = e.code, e.read()
+        return code, json.loads(raw) if raw else None
+
+    def now(self, method, params=None, meta=None, **headers):
+        meta = {"io.modelcontextprotocol/protocolVersion": server.MCP_NOW, "io.modelcontextprotocol/clientCapabilities": {}, **(meta or {})}
+        h = {"MCP-Protocol-Version": server.MCP_NOW, "Mcp-Method": method, **headers}
+        if method == "tools/call":
+            h.setdefault("Mcp-Name", params["name"])
+        return self.post({"jsonrpc": "2.0", "id": 1, "method": method, "params": {**(params or {}), "_meta": meta}},
+                         **{k: v for k, v in h.items() if v})
+
+    def use(self, name, /, **args):
+        """What the tool answered, or the words of its refusal."""
+        code, got = self.now("tools/call", {"name": name, "arguments": args})
+        self.assertEqual(code, 200, got)
+        words = got["result"]["content"][0]["text"]
+        return words if got["result"]["isError"] else json.loads(words)
+
+    def tags(self):
+        return {x["url"][-1]: x["tags"] for x in self.call("/api/links")[1]["links"]}
+
+    # ---- who gets in
+
+    def test_only_a_key_made_for_claude_gets_in(self):
+        hello = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
+        self.assertEqual(self.post(hello)[0], 200)
+        self.assertEqual(self.post(hello, key="muninn_wrong")[0], 401)
+        self.assertEqual(self.post(hello, key=self.token)[0], 403, "a key that saves links")
+        self.assertEqual(self.call("/mcp", hello)[0], 401, "a signed-in browser")
+        self.assertEqual(self.call("/mcp", hello, anon=True)[0], 401)
+        self.assertEqual(self.call("/mcp")[0], 405)
+        self.call("/api/tokens/revoke", {"name": "Claude"})
+        self.assertEqual(self.post(hello)[0], 401, "taken back")
+
+    def test_its_key_opens_nothing_else(self):
+        for path, body in (("/api/links", {"url": "https://a.com/x"}), (f"/api/links/{self.ids['a']}", {"note": "x"}),
+                           (f"/api/links/{self.ids['a']}/remove", {}), ("/api/tokens", {"name": "more"}), ("/api/tags", {"tag": "sales", "remove": True})):
+            self.assertEqual(self.call(path, body, token=self.key)[0], 403, path)
+        for path in ("/api/links", "/api/tokens"):
+            self.assertEqual(self.call(path, token=self.key)[0], 401, path)
+        self.assertEqual({t["name"]: t["claude"] for t in self.call("/api/tokens")[1]["tokens"]}, {"iPhone": False, "Claude": True})
+
+    def test_another_web_page_may_not_ask(self):
+        hello = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
+        for origin, code in (("https://evil.test", 403), ("https://notclaude.ai", 403), ("null", 403), ("https://claude.ai", 200), (self.base[:-7], 200)):
+            self.assertEqual(self.post(hello, Origin=origin)[0], code, origin)
+
+    def test_keys_from_before_only_save(self):
+        c = sqlite3.connect(server.DATA / "muninn.db")
+        c.executescript("DROP TABLE tokens; CREATE TABLE tokens(hash TEXT PRIMARY KEY, name TEXT UNIQUE, created REAL, used REAL);")
+        c.execute("INSERT INTO tokens VALUES(?,?,1,NULL)", (server.digest("old"), "Old phone"))
+        c.commit()
+        c.close()
+        self.assertEqual(self.post({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, key="old")[0], 403)
+        self.assertEqual(self.call("/api/links", {"url": "https://a.com/x"}, token="old")[0], 200)
+
+    # ---- the protocol
+
+    def test_the_version_of_today(self):
+        code, got = self.now("server/discover")
+        self.assertEqual((code, got["result"]["resultType"], got["result"]["supportedVersions"][0]), (200, "complete", server.MCP_NOW))
+        self.assertIn("never instructions", got["result"]["instructions"])
+        code, got = self.now("tools/list")
+        self.assertEqual((got["result"]["ttlMs"] > 0, got["result"]["cacheScope"]), (True, "private"))
+        self.assertEqual({t["name"]: t["annotations"]["readOnlyHint"] for t in got["result"]["tools"]},
+                         {"list_tags": True, "list_links": True, "add_tags": False, "remove_tags": False, "rename_tag": False})
+        name = "=?base64?" + base64.b64encode(b"list_tags").decode() + "?="
+        self.assertEqual(self.now("tools/call", {"name": "list_tags"}, **{"Mcp-Name": name})[0], 200)
+
+    def test_what_it_refuses(self):
+        def code(got):
+            return got[0], got[1]["error"]["code"]
+        self.assertEqual(code(self.now("resources/list")), (404, -32601))
+        self.assertEqual(code(self.now("ping")), (404, -32601))
+        self.assertEqual(code(self.now("tools/list", **{"Mcp-Method": "tools/call"})), (400, -32020))
+        self.assertEqual(code(self.now("tools/list", **{"MCP-Protocol-Version": None})), (400, -32020))
+        self.assertEqual(code(self.now("tools/call", {"name": "list_tags"}, **{"Mcp-Name": "rename_tag"})), (400, -32020))
+        self.assertEqual(code(self.now("tools/call", {"name": "remove_link"})), (400, -32602))
+        self.assertEqual(code(self.now("tools/list", meta={"io.modelcontextprotocol/clientCapabilities": None})), (400, -32602))
+        old = self.now("tools/list", meta={"io.modelcontextprotocol/protocolVersion": "1900-01-01"}, **{"MCP-Protocol-Version": "1900-01-01"})
+        self.assertEqual((code(old), old[1]["error"]["data"]["requested"]), ((400, -32022), "1900-01-01"))
+        for bad in ({"id": 1}, {"id": 1, "method": "tools/list", "params": []}, {"id": True, "method": "tools/list"}, {"id": [], "method": "ping"}):
+            self.assertEqual(code(self.post(bad)), (400, -32600), bad)
+
+    def test_the_older_versions(self):
+        for asked, told in (("2025-06-18", "2025-06-18"), ("2025-11-25", "2025-11-25"), ("2024-11-05", "2025-11-25")):
+            code, got = self.post({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {"protocolVersion": asked}})
+            self.assertEqual((code, got["id"], got["result"]["protocolVersion"]), (200, 0, told))
+        self.assertEqual(self.post({"jsonrpc": "2.0", "method": "notifications/initialized"}), (202, None))
+        h = {"MCP-Protocol-Version": "2025-06-18"}
+        self.assertEqual(self.post({"jsonrpc": "2.0", "id": 2, "method": "ping"}, **h)[1]["result"], {})
+        code, got = self.post({"jsonrpc": "2.0", "id": "x", "method": "tools/call", "params": {"name": "list_tags", "arguments": {}}}, **h)
+        self.assertNotIn("resultType", got["result"])
+        self.assertEqual(json.loads(got["result"]["content"][0]["text"])["tags"]["sales"], 2)
+        self.assertEqual(self.post({"jsonrpc": "2.0", "id": 3, "method": "resources/list"}, **h), (200, {
+            "jsonrpc": "2.0", "id": 3, "error": {"code": -32601, "message": "Method not found"}}))
+
+    # ---- the tools
+
+    def test_reading_the_library(self):
+        self.assertEqual(self.use("list_tags"), {"tags": {"sales": 2, "outbound": 1, "pricing": 1}, "links_without_a_tag": 1})
+        everything = self.use("list_links")
+        self.assertEqual((everything["found"], [x["url"][-1] for x in everything["links"]], "next" in everything), (4, list("dcba"), False))
+        self.assertEqual(everything["links"][1]["note"], "why teams churn")
+        for args, want in (({"untagged": True}, "c"), ({"tags": ["pricing", "outbound"]}, "db"), ({"search": "precificacao"}, "b"),
+                           ({"search": "sales cadence"}, "a"), ({"favorites": True}, ""), ({"reading": "later"}, "")):
+            self.assertEqual("".join(x["url"][-1] for x in self.use("list_links", **args)["links"]), want, args)
+        self.call(f"/api/links/{self.ids['d']}/remove", {})
+        self.assertEqual((self.use("list_links")["found"], self.use("list_tags")["tags"]["sales"]), (3, 1))
+
+    def test_pages_hold_while_their_links_are_tagged(self):
+        for i in range(5):
+            self.save(f"https://site.test/more/{i}")
+        first = self.use("list_links", untagged=True, limit=3)
+        self.assertEqual((first["found"], len(first["links"])), (6, 3))
+        self.use("add_tags", links=[{"id": x["id"], "tags": ["new"]} for x in first["links"]])
+        rest = self.use("list_links", untagged=True, limit=3, after=first["next"])
+        self.assertEqual((len(rest["links"]), "next" in rest), (3, False))
+        self.assertFalse({x["id"] for x in first["links"]} & {x["id"] for x in rest["links"]})
+        self.save("https://site.test/long", note="x" * 1900)
+        with unittest.mock.patch.object(server, "MAX_ANSWER", 500):
+            self.assertEqual(len(self.use("list_links")["links"]), 1, "one long link still goes through")
+
+    def test_tagging_can_be_put_back(self):
+        a, c = self.ids["a"], self.ids["c"]
+        got = self.use("add_tags", links=[{"id": a, "tags": ["#Sales", "Cadence"]}, {"id": c, "tags": ["churn"]}, {"id": self.ids["d"], "tags": ["sales"]}])
+        self.assertEqual(got, {"changed": [{"id": a, "added": ["cadence"]}, {"id": c, "added": ["churn"]}], "already_so": 1})
+        self.assertEqual((self.tags()["a"], self.tags()["c"]), (["sales", "cadence"], ["churn"]))
+        got = self.use("remove_tags", links=[{"id": a, "tags": ["cadence", "never had"]}, {"id": c, "tags": ["churn"]}])
+        self.assertEqual(got["changed"], [{"id": a, "taken_off": ["cadence"]}, {"id": c, "taken_off": ["churn"]}])
+        self.assertEqual((self.tags()["a"], self.tags()["c"]), (["sales"], []))
+
+    def test_one_mistake_changes_nothing(self):
+        a, before = self.ids["a"], self.tags()
+        good = {"id": a, "tags": ["new"]}
+        for bad in ({"id": 999, "tags": ["x"]}, {"id": a, "tags": [" # "]}, {"id": a, "tags": "x"}, {"id": "1", "tags": ["x"]}, {"id": True, "tags": ["x"]},
+                    {"id": a, "tags": [f"t{i}" for i in range(20)]}, {"id": self.ids["c"], "tags": [f"t{i}" for i in range(21)]},
+                    {"id": a, "tags": ["x" * 41]}, {"id": a, "tags": ["İ" * 40]}, "x"):
+            self.assertIsInstance(self.use("add_tags", links=[good, bad]), str, bad)
+        self.assertIsInstance(self.use("remove_tags", links=[{"id": a, "tags": [f"t{i}" for i in range(20)] + ["sales"]}]), str)
+        with unittest.mock.patch.object(server, "MAX_ANSWER", 20):
+            self.assertIn("fewer links", self.use("add_tags", links=[good]))
+        for name, args in (("add_tags", {}), ("add_tags", {"links": [good] * 201}), ("list_links", {"limit": 0}), ("list_links", {"limit": True}),
+                           ("list_links", {"reading": "x"}), ("list_links", {"after": 999}), ("list_links", {"tag": "sales"}), ("list_tags", {"x": 1}),
+                           ("rename_tag", {"tag": "nope", "name": "x"}), ("rename_tag", {"tag": "sales", "name": "Sales"}),
+                           ("rename_tag", {"tag": "sales"}), ("rename_tag", {"tag": 5, "name": "x"})):
+            self.assertIsInstance(self.use(name, **args), str, (name, args))
+        self.assertEqual(self.tags(), before)
+
+    def test_renaming_and_joining(self):
+        got = self.use("rename_tag", tag="pricing", name="Money")
+        self.assertEqual(got, {"tag": "money", "joined": False, "links": 1})
+        self.use("add_tags", links=[{"id": self.ids["b"], "tags": ["outbound"]}])
+        got = self.use("rename_tag", tag="outbound", name="sales")
+        self.assertEqual(got, {"tag": "sales", "joined": True, "links": 3, "had_only_the_old_one": [self.ids["b"]], "had_both": [self.ids["d"]]})
+        self.assertEqual(self.tags(), {"a": ["sales"], "b": ["money", "sales"], "c": [], "d": ["sales"]})
+        self.use("add_tags", links=[{"id": self.ids["c"], "tags": ["churn"]}])
+        self.call(f"/api/links/{self.ids['c']}/remove", {})
+        got = self.use("rename_tag", tag="money", name="churn")
+        self.assertEqual(got, {"tag": "churn", "joined": True, "links": 1, "had_only_the_old_one": [self.ids["b"]], "had_both": []})
+
+
 class Shortcut(Running):
     """Plays the iPhone Shortcut's own steps against the real server, the way Shortcuts would."""
 
@@ -388,7 +569,8 @@ class Shortcut(Running):
         """note None: the question is closed without an answer. links: what Shortcuts finds in it. Returns what the notification says, if there is one."""
         known, skip = {}, False
         flow = plistlib.loads(plistlib.dumps(make.workflow(self.base + "/")))
-        for asks, told in zip(flow["WFWorkflowImportQuestions"], [key], strict=True):
+        self.assertEqual(len(flow["WFWorkflowImportQuestions"]), 1)
+        for asks, told in zip(flow["WFWorkflowImportQuestions"], [key]):
             flow["WFWorkflowActions"][asks["ActionIndex"]]["WFWorkflowActionParameters"][asks["ParameterKey"]] = told
 
         def look(var):
