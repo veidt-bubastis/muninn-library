@@ -967,6 +967,15 @@ mark {
 #keys h1 {
   font-size: clamp(52px, 7.4cqw, 104px);
 }
+.k-any,
+.for-claude .k-claude {
+  display: grid;
+  gap: 16px;
+}
+.k-claude,
+.for-claude .k-any {
+  display: none;
+}
 #kl {
   width: 100%;
   padding: 0;
@@ -1071,6 +1080,10 @@ mark {
     left: 20px;
     bottom: 6px;
     gap: 22px;
+    white-space: nowrap;
+  }
+  #foot span {
+    display: none;
   }
   #hero {
     bottom: 56px;

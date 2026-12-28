@@ -1,6 +1,15 @@
 # What is new
 
-The extension has the same version number as the library.
+The extension has the version number of the library it last changed with.
+
+## 1.4, 28 December 2026
+
+- **Claude can tag your links.** Press Connect Claude, make a key and add Muninn to Claude as a connector. It reads the library, adds
+  and takes off tags, and renames or joins them. It cannot remove or save links. Keys made before still only save.
+- The tests run on Python 3.9 again.
+
+To update: back up the data folder, replace the code and start the server again. It adds one column to the library by itself. If you go back
+to 1.3 after that, everything works except making new keys. The extension and the Shortcut stay as they are.
 
 ## 1.3, 27 December 2026
 
