@@ -902,14 +902,14 @@ class RadarDeliveryTests(Running):
         self.srv.radar.jobs.join()
         self.assertEqual(len(self.received), 3)
 
-    def test_restore_reenqueues_pending_link_and_save_can_unmark(self):
+    def test_restore_reenqueues_pending_link_and_save_keeps_radar(self):
         one = self.save("https://a.com/restore", note="keep")["link"]
         self.call(f"/api/links/{one['id']}", {"radar": True})
         self.wait_for(lambda: self.links_by_url()["https://a.com/restore"]["radar_status"] == "sent")
         self.assertEqual(len(self.received), 1)
-        # unmark via save_link and confirm radar flag turns off
-        got = self.call("/api/links", {"url": "https://a.com/restore", "radar": False})[1]["link"]
-        self.assertFalse(got["radar"])
+        # save_link with radar=False (sent by older extensions on note drafts) must not clear an existing mark
+        got = self.call("/api/links", {"url": "https://a.com/restore", "note": "extra", "radar": False})[1]["link"]
+        self.assertTrue(got["radar"])
 
         # simulate a link removed while still pending, then restored
         two = self.save("https://a.com/restore-pending", note="retry on restore")["link"]
