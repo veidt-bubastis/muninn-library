@@ -107,6 +107,7 @@ const keepPage = async () => {
   };
   $("cr").onclick = () => {
     press("cr", (marks.radar = !is("cr")));
+    marks.radar_explicit = true;
     tell();
   };
   $("cs").onclick = () => {

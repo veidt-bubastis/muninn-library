@@ -955,6 +955,7 @@ def save_link(c, body, via, enqueue=None):
     note, reading, fav, tags = split_note(text(body.get("note"), 2000))
     reading, fav = reading or body.get("reading"), fav or body.get("fav")
     radar = body.get("radar") is True
+    unmark_radar = body.get("radar") is False and body.get("radar_explicit") is True
     tags = clean_tags(body.get("tags") or []) + tags
     queued = False
     with LOCK:
@@ -987,6 +988,12 @@ def save_link(c, body, via, enqueue=None):
                 queued = True
             else:
                 c.execute("UPDATE links SET radar=1 WHERE id=?", (link_id,))
+        elif unmark_radar:
+            cur_radar = get_link(c, link_id)["radar_status"]
+            if cur_radar != "sent":
+                c.execute("UPDATE links SET radar=0, radar_status='', radar_error='', radar_tries=0 WHERE id=?", (link_id,))
+            else:
+                c.execute("UPDATE links SET radar=0 WHERE id=?", (link_id,))
         bump(c)
         c.commit()
     if queued and enqueue:

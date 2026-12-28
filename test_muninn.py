@@ -910,6 +910,9 @@ class RadarDeliveryTests(Running):
         # save_link with radar=False (sent by older extensions on note drafts) must not clear an existing mark
         got = self.call("/api/links", {"url": "https://a.com/restore", "note": "extra", "radar": False})[1]["link"]
         self.assertTrue(got["radar"])
+        # explicit unmark from the updated extension does clear it
+        got = self.call("/api/links", {"url": "https://a.com/restore", "radar": False, "radar_explicit": True})[1]["link"]
+        self.assertFalse(got["radar"])
 
         # simulate a link removed while still pending, then restored
         two = self.save("https://a.com/restore-pending", note="retry on restore")["link"]
