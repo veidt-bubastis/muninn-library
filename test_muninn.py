@@ -537,7 +537,7 @@ class Claude(Running):
         good = {"id": a, "tags": ["new"]}
         for bad in ({"id": 999, "tags": ["x"]}, {"id": a, "tags": [" # "]}, {"id": a, "tags": "x"}, {"id": "1", "tags": ["x"]}, {"id": True, "tags": ["x"]},
                     {"id": a, "tags": [f"t{i}" for i in range(20)]}, {"id": self.ids["c"], "tags": [f"t{i}" for i in range(21)]},
-                    {"id": a, "tags": ["x" * 41]}, "x"):
+                    {"id": a, "tags": ["x" * 41]}, {"id": a, "tags": ["İ" * 40]}, "x"):
             self.assertIsInstance(self.use("add_tags", links=[good, bad]), str, bad)
         self.assertIsInstance(self.use("remove_tags", links=[{"id": a, "tags": [f"t{i}" for i in range(20)] + ["sales"]}]), str)
         with unittest.mock.patch.object(server, "MAX_ANSWER", 20):
@@ -556,6 +556,10 @@ class Claude(Running):
         got = self.use("rename_tag", tag="outbound", name="sales")
         self.assertEqual(got, {"tag": "sales", "joined": True, "links": 3, "had_only_the_old_one": [self.ids["b"]], "had_both": [self.ids["d"]]})
         self.assertEqual(self.tags(), {"a": ["sales"], "b": ["money", "sales"], "c": [], "d": ["sales"]})
+        self.use("add_tags", links=[{"id": self.ids["c"], "tags": ["churn"]}])
+        self.call(f"/api/links/{self.ids['c']}/remove", {})
+        got = self.use("rename_tag", tag="money", name="churn")
+        self.assertEqual(got, {"tag": "churn", "joined": True, "links": 1, "had_only_the_old_one": [self.ids["b"]], "had_both": []})
 
 
 class Shortcut(Running):

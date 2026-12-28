@@ -885,7 +885,7 @@ def list_links(c, args):
 def said_tags(value):
     """What Claude names, in our spelling. Refused when it would be cut, so that nothing is left out without a word."""
     tags = clean_tags(value)
-    if len(value) > MAX_TAGS or any(len(t.strip(" #")) > MAX_TAG for t in value):
+    if len(value) > MAX_TAGS or any(len(t.strip(" #").lower()) > MAX_TAG for t in value):
         raise Bad(f"At most {MAX_TAGS} tags at a time, each up to {MAX_TAG} characters. Nothing was changed.")
     return tags
 
@@ -931,10 +931,12 @@ def rename_tag(c, args):
             raise Bad(f"There is no tag {old or 'without a name'}. list_tags shows those there are.")
         if old == new:
             raise Bad("That is its name already.")
-        had = [(r["id"], r["tags"].split("\n")) for r in c.execute("SELECT id, tags FROM links WHERE removed IS NULL ORDER BY id")]
+        rows = c.execute("SELECT id, tags, removed FROM links ORDER BY id").fetchall()
+        had = [(r["id"], r["tags"].split("\n")) for r in rows if r["removed"] is None]
+        joined = any(new in r["tags"].split("\n") for r in rows)  # a removed link may come back, so its tags count too
         edit_tag(c, {"tag": old, "name": new})
-        answer = {"tag": new, "joined": new in counts, "links": count_tags(c)[0][new]}
-        if new in counts:  # with these the two can be told apart again. A plain renaming is undone by its opposite
+        answer = {"tag": new, "joined": joined, "links": count_tags(c)[0][new]}
+        if joined:  # with these the two can be told apart again. A plain renaming is undone by its opposite
             answer["had_only_the_old_one"] = [i for i, tags in had if old in tags and new not in tags]
             answer["had_both"] = [i for i, tags in had if old in tags and new in tags]
         return answer
