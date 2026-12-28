@@ -1156,8 +1156,8 @@ mark {
     max-height: 23cqh;
   }
   .page {
-    inset: 62px 0 0;
-    padding: 0 20px 0;
+    inset: 64px 0 0;
+    padding: 8px 20px 0;
   }
   .page > div {
     width: 100%;
