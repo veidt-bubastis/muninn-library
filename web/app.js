@@ -673,8 +673,8 @@ $("app").addEventListener("pointermove", (e) => {
   const dx = e.clientX - sw.x,
     dy = e.clientY - sw.y;
   if (!sw.on) {
-    if (Math.abs(dx) < 12) return;
-    if (Math.abs(dy) > Math.abs(dx)) {
+    if (Math.abs(dx) < 24) return;
+    if (Math.abs(dx) < Math.abs(dy) * 1.6) {
       sw = null;
       return;
     }
@@ -1873,6 +1873,9 @@ cv.addEventListener("pointerup", (e) => {
       say();
     }
   } else if (mode === "open") pluck(cur.slot + 5);
+});
+$("open").addEventListener("click", (e) => {
+  if (e.target === $("open") && mode === "open" && cur) pluck(cur.slot + 5);
 });
 cv.addEventListener("pointercancel", () => (dn = null));
 const swing = (d) => {
