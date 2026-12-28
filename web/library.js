@@ -42,7 +42,8 @@ const monthOf = (added) => {
 
 // What search looks through.
 export const index = (x) => {
-  x.hay = fold([x.title, x.desc, x.note, x.url, ...x.tags.map((t) => "#" + t)].join("\n"));
+  const hl = (x.highlights || []).flatMap((h) => [h.text, h.note]);
+  x.hay = fold([x.title, x.desc, x.note, x.url, ...x.tags.map((t) => "#" + t), ...hl].join("\n"));
 };
 
 // Bring a link up to date with what the server says. `mine` keeps the note, marks and tags that are still on their way there.
@@ -65,6 +66,7 @@ export const update = (x, r, mine) => {
     seed: hash(r.url),
     pat: Math.floor(hash(r.url + "p") * 4),
     pal: PAL[(r.id * 4 + 3) % PAL.length],
+    highlights: r.highlights || x.highlights || [],
   });
   if (!mine)
     Object.assign(x, { note: r.note, ring: r.radar, reading: r.reading || "", readAt: r.read_at, fav: !!r.fav, tags: r.tags || [] });

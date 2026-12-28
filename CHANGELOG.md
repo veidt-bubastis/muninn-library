@@ -2,6 +2,20 @@
 
 The extension has the version number of the library it last changed with.
 
+## 1.5, 28 December 2026
+
+- **Highlights.** Save selected passages from any webpage with their source link, surrounding context and an optional note.
+  Multiple highlights from the same page stay attached to that link, and search finds them too.
+- **Highlights screen.** Browse, search, edit notes, remove with undo, **Import JSON** and export as Markdown or JSON.
+- **On or off in Settings.** Highlights are on by default. Turn them off in the footer of the library to hide the Highlights UI
+  without deleting anything you saved.
+- **The extension** saves selected text from the right-click menu with no extra browser permissions. Open its **Settings** page
+  to turn Highlights on or off, or opt in to the floating “Save highlight” button on text selection (which asks your browser for
+  permission to run on sites only when turned on). Highlights wait in the offline queue when the library cannot be reached.
+
+To update: back up the data folder, replace the code and start the server again. It adds the `highlights` table by itself.
+Update the server before reloading the unpacked extension.
+
 ## 1.4, 28 December 2026
 
 - **Claude can tag your links.** Press Connect Claude, make a key and add Muninn to Claude as a connector. It reads the library, adds

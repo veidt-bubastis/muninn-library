@@ -38,7 +38,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, unquote_plus, urljoin, urlsplit, urlunsplit
 
-VERSION = "1.4"
+VERSION = "1.5"
 ROOT = Path(__file__).resolve().parent
 WEB = ROOT / "web"
 DATA = Path(os.environ.get("MUNINN_DATA", ROOT / "data"))
@@ -51,6 +51,8 @@ SETUP_DAYS = 7
 UNDO_SECONDS = 600
 MIN_PW = 10
 MAX_BODY = 200_000
+MAX_IMPORT_BODY = 2_000_000
+MAX_HIGHLIGHT = 20_000
 MAX_TAG = 40
 MAX_TAGS = 20
 MAX_ANSWER = 60_000  # characters in one answer to Claude, which cuts longer ones
@@ -76,6 +78,7 @@ ADDED = {
         "fav": "INTEGER NOT NULL DEFAULT 0",
         "tags": "TEXT NOT NULL DEFAULT ''",  # one on each line
     },
+    "highlights": {"via": "TEXT NOT NULL DEFAULT ''"},
     "tokens": {"claude": "INTEGER NOT NULL DEFAULT 0"},  # 1: reads the library and edits tags. 0: only saves
 }
 
@@ -105,6 +108,20 @@ def db():
             removed REAL
         );
         CREATE UNIQUE INDEX IF NOT EXISTS links_key ON links(key);
+        CREATE TABLE IF NOT EXISTS highlights(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            link_id INTEGER NOT NULL,
+            uid TEXT UNIQUE,
+            text TEXT NOT NULL,
+            note TEXT NOT NULL DEFAULT '',
+            prefix TEXT NOT NULL DEFAULT '',
+            suffix TEXT NOT NULL DEFAULT '',
+            via TEXT NOT NULL DEFAULT '',
+            added REAL NOT NULL,
+            updated REAL NOT NULL,
+            removed REAL
+        );
+        CREATE INDEX IF NOT EXISTS highlights_link ON highlights(link_id);
         CREATE TABLE IF NOT EXISTS sessions(hash TEXT PRIMARY KEY, expires REAL);
         CREATE TABLE IF NOT EXISTS tokens(hash TEXT PRIMARY KEY, name TEXT UNIQUE, created REAL, used REAL);
         CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT);
@@ -134,6 +151,11 @@ def set_meta(c, key, value):
 def bump(c):
     """Every change moves the revision, so an open page can ask cheaply whether anything is new."""
     set_meta(c, "rev", int(meta(c, "rev", "0")) + 1)
+
+
+def highlights_enabled(c):
+    """On by default; can be turned off in Settings without losing saved highlights."""
+    return meta(c, "highlights", "1") != "0"
 
 
 # ---------- passwords and tokens ----------
@@ -623,7 +645,141 @@ def present(r):
 
 
 def all_links(c):
-    return [present(r) for r in c.execute("SELECT * FROM links WHERE removed IS NULL ORDER BY added DESC, id DESC")]
+    by_link = {}
+    for h in c.execute("SELECT * FROM highlights WHERE removed IS NULL ORDER BY added DESC, id DESC"):
+        by_link.setdefault(h["link_id"], []).append(present_highlight(h))
+    return [{**present(r), "highlights": by_link.get(r["id"], [])}
+            for r in c.execute("SELECT * FROM links WHERE removed IS NULL ORDER BY added DESC, id DESC")]
+
+
+def parse_iso_time(value):
+    if not value or not isinstance(value, str):
+        return time.time()
+    try:
+        from datetime import datetime
+        return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return time.time()
+
+
+def present_highlight(r):
+    return {"id": r["id"], "link_id": r["link_id"], "uid": r["uid"] or "", "text": r["text"], "note": r["note"],
+            "prefix": r["prefix"], "suffix": r["suffix"], "added": int(r["added"]), "updated": int(r["updated"])}
+
+
+def all_highlights(c):
+    rows = c.execute(
+        """SELECT h.*, l.url AS link_url, l.title AS link_title
+           FROM highlights h JOIN links l ON l.id=h.link_id
+           WHERE h.removed IS NULL AND l.removed IS NULL
+           ORDER BY h.added DESC, h.id DESC"""
+    )
+    return [{**present_highlight(r), "url": r["link_url"], "host": host_of(r["link_url"]), "title": r["link_title"]} for r in rows]
+
+
+def get_highlight(c, hid):
+    row = c.execute("SELECT * FROM highlights WHERE id=?", (hid,)).fetchone()
+    if not row:
+        raise Bad("That highlight is not here any more.", 404)
+    return row
+
+
+def save_highlight(c, body, via, allow_when_off=False):
+    """Save a text highlight attached to its source link. Deduplicates by external uid or exact (link_id, text)."""
+    if not allow_when_off and not highlights_enabled(c):
+        raise Bad("Highlights are turned off in Settings.", 403)
+    raw_text = text(body.get("text"), MAX_HIGHLIGHT)
+    if not raw_text:
+        raise Bad("Select some text to highlight.")
+    note = text(body.get("note"), 2000)
+    raw_prefix = body.get("prefix") if "prefix" in body else body.get("selectionPrefix")
+    raw_suffix = body.get("suffix") if "suffix" in body else body.get("selectionSuffix")
+    if (raw_prefix is not None and not isinstance(raw_prefix, str)) or (raw_suffix is not None and not isinstance(raw_suffix, str)):
+        raise Bad("expected text")
+    prefix = (raw_prefix or "")[:200]
+    suffix = (raw_suffix or "")[:200]
+    raw_uid = body.get("uid") if "uid" in body else (body.get("id") if isinstance(body.get("id"), str) else "")
+    uid = text(raw_uid, 120) or None
+    added = parse_iso_time(body.get("createdAt"))
+    updated = parse_iso_time(body.get("updatedAt")) if body.get("updatedAt") else added
+    with LOCK:
+        if uid:
+            existing = c.execute("SELECT * FROM highlights WHERE uid=?", (uid,)).fetchone()
+            if existing and existing["removed"] is None:
+                return present_highlight(existing), None, True
+        link, link_already = save_link(c, {"url": body.get("url") or body.get("text_url"), "title": body.get("title"),
+                                           "desc": body.get("desc")}, via)
+        link_id = link["id"]
+        if uid:
+            existing = c.execute("SELECT * FROM highlights WHERE uid=?", (uid,)).fetchone()
+            if existing:
+                c.execute("UPDATE highlights SET removed=NULL, link_id=?, text=?, note=?, prefix=?, suffix=?, updated=? WHERE id=?",
+                          (link_id, raw_text, note or existing["note"], prefix or existing["prefix"], suffix or existing["suffix"],
+                           time.time(), existing["id"]))
+                bump(c)
+                c.commit()
+                return present_highlight(get_highlight(c, existing["id"])), (link if not link_already else None), False
+        same = c.execute("SELECT * FROM highlights WHERE link_id=? AND text=? AND removed IS NULL", (link_id, raw_text)).fetchone()
+        if same:
+            if note and note not in same["note"]:
+                merged = (f"{same['note']}\n{note}" if same["note"] else note)[:2000]
+                c.execute("UPDATE highlights SET note=?, updated=? WHERE id=?", (merged, time.time(), same["id"]))
+                bump(c)
+                c.commit()
+            return present_highlight(get_highlight(c, same["id"])), (link if not link_already else None), True
+        hid = c.execute(
+            "INSERT INTO highlights(link_id,uid,text,note,prefix,suffix,via,added,updated) VALUES(?,?,?,?,?,?,?,?,?)",
+            (link_id, uid, raw_text, note, prefix, suffix, via, added, updated),
+        ).lastrowid
+        bump(c)
+        c.commit()
+    return present_highlight(get_highlight(c, hid)), (link if not link_already else None), False
+
+
+def edit_highlight(c, hid, body):
+    with LOCK:
+        row = get_highlight(c, hid)
+        note = text(body["note"], 2000) if "note" in body else row["note"]
+        c.execute("UPDATE highlights SET note=?, updated=? WHERE id=?", (note, time.time(), hid))
+        bump(c)
+        c.commit()
+    return present_highlight(get_highlight(c, hid))
+
+
+def set_highlight_removed(c, hid, gone):
+    with LOCK:
+        get_highlight(c, hid)
+        c.execute("UPDATE highlights SET removed=?, updated=? WHERE id=?", (time.time() if gone else None, time.time(), hid))
+        bump(c)
+        c.commit()
+    return present_highlight(get_highlight(c, hid))
+
+
+def may_undo_highlight(c, hid, via):
+    row = get_highlight(c, hid)
+    return row["via"] == via and time.time() - row["added"] < UNDO_SECONDS
+
+
+def import_highlights(c, items, via):
+    if not isinstance(items, list):
+        raise Bad("Expected a list of highlights.")
+    added = skipped = 0
+    new_links = []
+    for item in items:
+        if not isinstance(item, dict):
+            skipped += 1
+            continue
+        if not str(item.get("text") or "").strip() or not str(item.get("url") or "").strip():
+            skipped += 1
+            continue
+        _, link, already = save_highlight(c, item, via, allow_when_off=True)
+        if already:
+            skipped += 1
+        else:
+            added += 1
+            if link:
+                new_links.append(link)
+    return added, skipped, new_links
 
 
 def get_link(c, link_id):
@@ -1128,9 +1284,15 @@ class Handler(BaseHTTPRequestHandler):
             self.who(c)
             self.need_library()
             rev = int(meta(c, "rev", "0"))
+            hl_on = highlights_enabled(c)
             if parse_qs(urlsplit(self.path).query).get("rev") == [str(rev)]:
-                return self.send(200, {"rev": rev, "same": True, "radar": RADAR})
-            return self.send(200, {"rev": rev, "links": all_links(c), "radar": RADAR})
+                return self.send(200, {"rev": rev, "same": True, "radar": RADAR, "highlights_enabled": hl_on})
+            return self.send(200, {"rev": rev, "links": all_links(c), "radar": RADAR, "highlights_enabled": hl_on})
+        if path == "/api/highlights":
+            self.who(c)
+            self.need_library()
+            rev = int(meta(c, "rev", "0"))
+            return self.send(200, {"rev": rev, "enabled": highlights_enabled(c), "highlights": all_highlights(c)})
         if path == "/api/tokens":
             self.who(c)
             self.need_library()
@@ -1156,12 +1318,12 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(304, b"", TYPES[file.suffix], [("ETag", tag), ("Cache-Control", "no-cache")])
         self.send(200, body, TYPES[file.suffix], [("ETag", tag), ("Cache-Control", "no-cache")])
 
-    def body(self):
+    def body(self, limit=MAX_BODY):
         try:
             size = int(self.headers.get("Content-Length") or 0)
         except ValueError:
             raise Bad("bad request")
-        if not 0 <= size <= MAX_BODY:
+        if not 0 <= size <= limit:
             self.close_connection = True
             raise Bad("That is too much text.", 413)
         try:
@@ -1173,7 +1335,8 @@ class Handler(BaseHTTPRequestHandler):
         return data
 
     def post(self, c):
-        path, body = self.route(), self.body()
+        path = self.route()
+        body = self.body(MAX_IMPORT_BODY if path == "/api/highlights/import" else MAX_BODY)
         self.who(c)
         if path == "/mcp":
             return self.for_claude(c, body)
@@ -1192,11 +1355,39 @@ class Handler(BaseHTTPRequestHandler):
             link, already = save_link(c, body, self.via)
             if link["status"] == "pending" and not already:
                 self.server.reader.add(link["id"])
-            return self.send(200, {"link": link, "already": already, "radar": RADAR})
+            return self.send(200, {"link": link, "already": already, "radar": RADAR, "highlights_enabled": highlights_enabled(c)})
+        if path == "/api/highlights":
+            hl, link, already = save_highlight(c, body, self.via)
+            if link and link["status"] == "pending":
+                self.server.reader.add(link["id"])
+            return self.send(200, {"highlight": hl, "link": link, "already": already, "highlights_enabled": highlights_enabled(c)})
         m = re.fullmatch(r"/api/links/(\d{1,12})(/remove|/restore)?", path)
         if self.via and m and m.group(2) == "/remove" and may_undo(c, int(m.group(1)), self.via):
             return self.send(200, {"link": set_removed(c, int(m.group(1)), True)})
+        mh = re.fullmatch(r"/api/highlights/(\d{1,12})(/remove|/restore)?", path)
+        if self.via and mh and mh.group(2) == "/remove" and may_undo_highlight(c, int(mh.group(1)), self.via):
+            return self.send(200, {"highlight": set_highlight_removed(c, int(mh.group(1)), True)})
         self.need_library()
+        if path == "/api/settings":
+            if "highlights" in body:
+                if not isinstance(body["highlights"], bool):
+                    raise Bad("expected true or false")
+                with LOCK:
+                    set_meta(c, "highlights", "1" if body["highlights"] else "0")
+                    bump(c)
+                    c.commit()
+            return self.send(200, {"highlights": highlights_enabled(c)})
+        if path == "/api/highlights/import":
+            added, skipped, new_links = import_highlights(c, body.get("items"), self.via)
+            for link in new_links:
+                if link["status"] == "pending":
+                    self.server.reader.add(link["id"])
+            return self.send(200, {"added": added, "skipped": skipped, "highlights": all_highlights(c)})
+        if mh:
+            hid = int(mh.group(1))
+            if mh.group(2):
+                return self.send(200, {"highlight": set_highlight_removed(c, hid, mh.group(2) == "/remove")})
+            return self.send(200, {"highlight": edit_highlight(c, hid, body)})
         if path == "/api/logout":
             sid = SimpleCookie(self.headers.get("Cookie", "")).get("muninn_sid")
             c.execute("DELETE FROM sessions WHERE hash=?", (digest(sid.value),))

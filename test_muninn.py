@@ -257,7 +257,7 @@ class App(Running):
 
     def test_an_unchanged_library_answers_short(self):
         rev = self.call("/api/links")[1]["rev"]
-        self.assertEqual(self.call(f"/api/links?rev={rev}")[1], {"rev": rev, "same": True, "radar": False})
+        self.assertEqual(self.call(f"/api/links?rev={rev}")[1], {"rev": rev, "same": True, "radar": False, "highlights_enabled": True})
         self.save("https://a.com/1")
         self.assertEqual(len(self.call(f"/api/links?rev={rev}")[1]["links"]), 1)
 
@@ -685,6 +685,101 @@ class Fetching(unittest.TestCase):
         webp = b"RIFF\0\0\0\0WEBPVP8X\x0a\0\0\0\0\0\0\0" + (1199).to_bytes(3, "little") + (629).to_bytes(3, "little") + b"\0" * 4
         self.assertEqual(server.image_size(webp), (".webp", 1200, 630))
         self.assertIsNone(server.image_size(b"<svg onload=alert(1)>"))
+
+
+class Highlights(Running):
+    def test_on_by_default_and_can_be_toggled_without_losing_data(self):
+        code, links, _ = self.call("/api/links")
+        self.assertEqual(code, 200)
+        self.assertTrue(links["highlights_enabled"])
+
+        code, saved, _ = self.call("/api/highlights", {
+            "url": "https://a.com/essay?utm_source=feed",
+            "title": "Essay",
+            "text": "First important sentence.",
+            "note": "keep",
+            "selectionPrefix": "Before ",
+            "selectionSuffix": " After",
+        }, token=self.token)
+        self.assertEqual(code, 200)
+        self.assertFalse(saved["already"])
+        self.assertTrue(saved["highlights_enabled"])
+        hid = saved["highlight"]["id"]
+
+        # toggle off -> refuses new highlights, keeps existing data
+        code, st, _ = self.call("/api/settings", {"highlights": False})
+        self.assertEqual((code, st["highlights"]), (200, False))
+        self.assertFalse(self.call("/api/links")[1]["highlights_enabled"])
+        code, err, _ = self.call("/api/highlights", {"url": "https://a.com/other", "text": "Blocked"}, token=self.token)
+        self.assertEqual(code, 403)
+        self.assertIn("turned off", err["error"].lower())
+
+        # existing highlight is still there
+        code, got, _ = self.call("/api/highlights")
+        self.assertEqual((code, got["enabled"], len(got["highlights"])), (200, False, 1))
+        self.assertEqual(got["highlights"][0]["id"], hid)
+
+        # toggle back on -> saving works again
+        self.assertTrue(self.call("/api/settings", {"highlights": True})[1]["highlights"])
+        code, saved2, _ = self.call("/api/highlights", {"url": "https://a.com/essay", "text": "Second quote."}, token=self.token)
+        self.assertEqual(code, 200)
+        self.assertEqual(saved2["highlight"]["link_id"], saved["highlight"]["link_id"])
+
+        # both highlights appear on the parent link
+        parent = [x for x in self.call("/api/links")[1]["links"] if x["id"] == saved["highlight"]["link_id"]][0]
+        self.assertEqual(len(parent["highlights"]), 2)
+        self.assertEqual(parent["url"], "https://a.com/essay")
+
+    def test_dedup_edit_remove_restore_and_token_undo(self):
+        first = self.call("/api/highlights", {"url": "https://a.com/p", "text": "Quote", "note": "one"}, token=self.token)[1]
+        dup = self.call("/api/highlights", {"url": "https://a.com/p?fbclid=x", "text": "Quote", "note": "two"}, token=self.token)[1]
+        self.assertTrue(dup["already"])
+        self.assertEqual(dup["highlight"]["id"], first["highlight"]["id"])
+        self.assertEqual(dup["highlight"]["note"], "one\ntwo")
+
+        # token can undo its own highlight, not a web-saved one
+        hid = first["highlight"]["id"]
+        web_h = self.call("/api/highlights", {"url": "https://a.com/p", "text": "Web quote"})[1]["highlight"]["id"]
+        self.assertEqual(self.call(f"/api/highlights/{web_h}/remove", {}, token=self.token)[0], 401)
+        self.assertEqual(self.call(f"/api/highlights/{hid}/remove", {}, token=self.token)[0], 200)
+        self.assertEqual(len(self.call("/api/highlights")[1]["highlights"]), 1)
+
+        # restore and edit
+        self.assertEqual(self.call(f"/api/highlights/{hid}/restore", {})[0], 200)
+        code, edited, _ = self.call(f"/api/highlights/{hid}", {"note": "updated"})
+        self.assertEqual((code, edited["highlight"]["note"]), (200, "updated"))
+
+    def test_import_is_idempotent_and_preserves_timestamps(self):
+        items = [
+            {
+                "id": "uuid-1",
+                "text": "Imported quote",
+                "note": "why",
+                "url": "https://example.com/post?utm_source=email",
+                "title": "Post",
+                "hostname": "example.com",
+                "createdAt": "2026-06-17T01:07:47.005Z",
+                "updatedAt": "2026-06-17T01:07:47.005Z",
+                "selectionPrefix": "pre ",
+                "selectionSuffix": " post",
+            },
+            {"id": "uuid-empty", "text": "   ", "url": "https://example.com/empty"},
+        ]
+        res1 = self.call("/api/highlights/import", {"items": items})[1]
+        self.assertEqual((res1["added"], res1["skipped"]), (1, 1))
+        self.assertEqual(res1["highlights"][0]["prefix"], "pre ")
+        self.assertEqual(res1["highlights"][0]["url"], "https://example.com/post")
+        self.assertEqual(res1["highlights"][0]["added"], 1781658467)
+
+        res2 = self.call("/api/highlights/import", {"items": items})[1]
+        self.assertEqual((res2["added"], res2["skipped"]), (0, 2))
+
+    def test_auth_boundaries(self):
+        self.assertEqual(self.call("/api/highlights", anon=True)[0], 401)
+        self.assertEqual(self.call("/api/highlights", {"url": "https://a.com", "text": "x"}, anon=True)[0], 401)
+        self.assertEqual(self.call("/api/highlights", token=self.token)[0], 401)
+        self.assertEqual(self.call("/api/settings", {"highlights": False}, token=self.token)[0], 401)
+        self.assertEqual(self.call("/api/highlights/import", {"items": []}, token=self.token)[0], 401)
 
 
 if __name__ == "__main__":

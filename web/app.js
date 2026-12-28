@@ -11,10 +11,11 @@ let items = [],
   tab = "later", // the half of the Reading screen that shows
   picked = null, // the links selected on the wall, while selecting
   from = "", // tags, when the wall was opened from there
-  mode = "home", // home, list (narrowed from home), reading, tags, wall, open, add, keys, door
+  mode = "home", // home, list (narrowed from home), reading, tags, highlights, wall, open, add, keys, door
   cur = null,
   ready = false,
-  sound = false;
+  sound = false,
+  highlightsOn = true;
 const where = (x) => `${x.src}, saved ${x.day}`;
 const words = () => fold($("q").value.trim()).split(/\s+/).filter(Boolean);
 const on = (k) => (x) => (k === "fav" ? x.fav : k === "none" ? !x.tags.length : x.tags.includes(k.slice(1)));
@@ -120,8 +121,8 @@ const place = () => {
   const s = small();
   const f = s ? { x2: W * 0.66, y2: H * 0.29 - $("open").scrollTop, z2: H * 0.142 } : { x2: W * 0.785, y2: H * 0.545, z2: H * 0.345 };
   if (mode === "keys" && s) return { x: W * 0.5, y: H * 0.86, z: Math.min(W * 0.17, H * 0.08), ...f };
-  if (mode === "reading" && s) return { x: W * 0.52, y: -H * 0.3, z: H * 0.1, ...f }; // it flies off, the list needs the room
-  if (mode === "list" || mode === "reading")
+  if ((mode === "reading" || mode === "highlights") && s) return { x: W * 0.52, y: -H * 0.3, z: H * 0.1, ...f }; // it flies off, the list needs the room
+  if (mode === "list" || mode === "reading" || mode === "highlights")
     return s
       ? { x: W * 0.52, y: ($("shelves").hidden ? 112 : 160) + H * 0.12, z: Math.min(W * 0.2, H * 0.09), ...f }
       : { x: W * 0.8, y: H * 0.5, z: Math.min(H * 0.29, W * 0.165), ...f };
@@ -716,7 +717,7 @@ $("app").addEventListener("pointercancel", lift1);
 let back = "home";
 const pull = (x) => {
   cur = feather = x;
-  if (mode !== "open") back = /list|wall|reading/.test(mode) ? mode : "home";
+  if (mode !== "open") back = /list|wall|reading|highlights/.test(mode) ? mode : "home";
   pluck(x.slot);
   to("open");
 };
@@ -732,6 +733,7 @@ const to = (m) => {
     ["mode", "wall"],
     ["nr", "reading"],
     ["nt", "tags"],
+    ["nh", "highlights"],
     ["plus", "add"],
   ])
     m === k ? $(id).setAttribute("aria-current", "page") : $(id).removeAttribute("aria-current");
@@ -742,6 +744,7 @@ const to = (m) => {
   $("wall").hidden = m !== "wall";
   $("reading").hidden = m !== "reading";
   $("tags").hidden = m !== "tags";
+  $("highlights").hidden = m !== "highlights";
   $("sel").hidden = m !== "wall";
   $("app").classList.toggle("walled", m === "wall");
   $("app").classList.toggle("flat", m === "wall" || m === "tags");
@@ -762,6 +765,7 @@ const to = (m) => {
   if (m === "list") rows();
   if (m === "reading") readings();
   if (m === "tags") tagWall();
+  if (m === "highlights") renderHighlights();
   if (m === "open") fill();
   if (m === "add") {
     cur = null;
@@ -796,11 +800,20 @@ const facts = () => {
   if (document.activeElement !== $("note")) $("note").value = x.note;
   $("go").href = x.url;
   $("bk").textContent =
-    back === "list" ? "Back to the list" : back === "wall" ? "Back to the links" : back === "reading" ? "Back to Reading" : "Put it back";
+    back === "list"
+      ? "Back to the list"
+      : back === "wall"
+        ? "Back to the links"
+        : back === "reading"
+          ? "Back to Reading"
+          : back === "highlights"
+            ? "Back to Highlights"
+            : "Put it back";
   if (shown.includes(x)) spot = shown.indexOf(x);
   $("at").textContent = shown.includes(x) ? `${spot + 1} of ${shown.length}` : "";
   marks();
   tagRow();
+  linkHighlights();
   fit();
 };
 const fill = () => {
@@ -858,6 +871,164 @@ const typed = (e) => {
 const addTag = () => {
   const more = typed($("tag"));
   if (more.length) retag([...cur.tags, ...more]);
+};
+// ---------- highlights ----------
+const allHighlights = () =>
+  items
+    .flatMap((x) => (x.highlights || []).map((h) => ({ ...h, link: x, title: x.title || x.name, url: x.url, host: x.host })))
+    .sort((a, b) => b.added - a.added || b.id - a.id);
+const applyHighlightsSetting = (on) => {
+  highlightsOn = on !== false;
+  $("nh").hidden = !highlightsOn;
+  $("hgt").setAttribute("aria-pressed", highlightsOn);
+  $("hgt").innerHTML = `Highlights<span> ${highlightsOn ? "on" : "off"}</span>`;
+  if (!highlightsOn && mode === "highlights") home();
+  if (mode === "open") linkHighlights();
+};
+const makeHighlightEl = (h, showSource) => {
+  const li = document.createElement("li");
+  li.className = "hl-item";
+  if (showSource) {
+    const head = document.createElement("div");
+    head.className = "hl-head";
+    const src = document.createElement("button");
+    src.className = "hl-src";
+    src.type = "button";
+    src.textContent = h.title || h.url;
+    src.onclick = () => pull(h.link);
+    head.append(src);
+    li.append(head);
+  }
+  const q = document.createElement("blockquote");
+  q.textContent = h.text;
+  const note = document.createElement("textarea");
+  note.className = "hl-note";
+  note.value = h.note || "";
+  note.placeholder = "Add a note on this highlight";
+  note.setAttribute("aria-label", "Highlight note");
+  note.onchange = async () => {
+    const next = note.value;
+    const target = h.link.highlights.find((y) => y.id === h.id);
+    if (target) target.note = next;
+    index(h.link);
+    try {
+      await send("highlights/" + h.id, { note: next });
+      tell("Highlight note saved");
+    } catch (e) {
+      tell("Not saved. " + e.message);
+    }
+  };
+  const foot = document.createElement("div");
+  foot.className = "hl-foot";
+  const meta = document.createElement("span");
+  meta.className = "hl-meta";
+  meta.textContent = `${h.link.src}, saved ${dayOf(h.added)}`;
+  const rm = document.createElement("button");
+  rm.className = "txt";
+  rm.type = "button";
+  rm.textContent = "Remove";
+  rm.onclick = async () => {
+    const parent = h.link;
+    const savedList = parent.highlights;
+    parent.highlights = savedList.filter((y) => y.id !== h.id);
+    index(parent);
+    mode === "open" ? linkHighlights() : renderHighlights();
+    try {
+      await send(`highlights/${h.id}/remove`, {});
+      tell("Highlight removed", "Undo", async () => {
+        try {
+          await send(`highlights/${h.id}/restore`, {});
+          await refresh();
+        } catch (e) {
+          tell("Not back yet. " + e.message);
+        }
+      });
+    } catch (e) {
+      parent.highlights = savedList;
+      index(parent);
+      mode === "open" ? linkHighlights() : renderHighlights();
+      tell("Not removed. " + e.message);
+    }
+  };
+  foot.append(meta, rm);
+  li.append(q, note, foot);
+  return li;
+};
+const linkHighlights = () => {
+  const list = (cur && cur.highlights) || [];
+  $("hls").hidden = !highlightsOn || !list.length;
+  $("hl-list").replaceChildren(...(highlightsOn ? list.map((h) => makeHighlightEl({ ...h, link: cur }, false)) : []));
+};
+const renderHighlights = () => {
+  const all = allHighlights(),
+    q = fold($("hq").value.trim()).split(/\s+/).filter(Boolean),
+    shownH = q.length
+      ? all.filter((h) => {
+          const hay = fold([h.text, h.note, h.title, h.url, h.host].join("\n"));
+          return q.every((w) => hay.includes(w));
+        })
+      : all;
+  $("hcount").textContent = all.length ? String(all.length) : "";
+  if (!shownH.length) {
+    const p = document.createElement("li");
+    p.className = "hl-empty wide";
+    p.textContent = all.length
+      ? "No highlights match that search."
+      : "No highlights yet. Select text on any page with the Muninn extension, or import a JSON file.";
+    $("hlist").replaceChildren(p);
+    return;
+  }
+  $("hlist").replaceChildren(...shownH.map((h) => makeHighlightEl(h, true)));
+};
+const downloadFile = (name, text, type) => {
+  const blob = new Blob([text], { type }),
+    url = URL.createObjectURL(blob),
+    a = document.createElement("a");
+  a.href = url;
+  a.download = name;
+  a.click();
+  URL.revokeObjectURL(url);
+};
+$("hq").oninput = () => mode === "highlights" && renderHighlights();
+$("hexj").onclick = () => {
+  const data = allHighlights().map((h) => ({
+    id: h.uid || String(h.id),
+    text: h.text,
+    note: h.note || "",
+    url: h.url,
+    title: h.title,
+    hostname: h.host,
+    createdAt: new Date(h.added * 1000).toISOString(),
+    updatedAt: new Date(h.updated * 1000).toISOString(),
+    selectionPrefix: h.prefix || "",
+    selectionSuffix: h.suffix || "",
+  }));
+  downloadFile("web-highlights.json", JSON.stringify(data, null, 2) + "\n", "application/json");
+};
+$("hexm").onclick = () => {
+  const parts = allHighlights().map((h) => {
+    const note = h.note.trim() ? `\n\nNote: ${h.note.trim()}` : "";
+    return `## [${h.title.replace(/([\[\]])/g, "\\$1")}](${h.url})\n\n- Site: ${h.host}\n- Saved: ${dayOf(h.added)}\n\n> ${h.text.replace(/\n/g, "\n> ")}${note}`;
+  });
+  downloadFile("web-highlights.md", ["# Web Highlights", "", ...parts].join("\n\n").trimEnd() + "\n", "text/markdown");
+};
+$("himp").onclick = () => $("hfile").click();
+$("hfile").onchange = async () => {
+  const file = $("hfile").files[0];
+  $("hfile").value = "";
+  if (!file) return;
+  $("hmsg").textContent = "Importing…";
+  try {
+    const parsed = JSON.parse(await file.text());
+    const list = Array.isArray(parsed) ? parsed : parsed.highlights;
+    if (!Array.isArray(list)) throw new Error("Choose a highlights JSON array (such as web-highlights.json).");
+    const got = await send("highlights/import", { items: list });
+    $("hmsg").textContent = `Imported ${got.added}, skipped ${got.skipped}.`;
+    rev = -1;
+    await refresh();
+  } catch (e) {
+    $("hmsg").textContent = e.message;
+  }
 };
 $("tag").onkeydown = (e) => {
   if ((e.key !== "Enter" && e.key !== ",") || e.isComposing) return;
@@ -1268,6 +1439,23 @@ $("nt").onclick = () => {
   cur = null;
   to("tags");
 };
+$("nh").onclick = () => {
+  clear();
+  cur = null;
+  $("hmsg").textContent = "";
+  to("highlights");
+};
+$("hgt").onclick = async () => {
+  const next = !highlightsOn;
+  applyHighlightsSetting(next);
+  try {
+    await send("settings", { highlights: next });
+    tell(next ? "Highlights turned on" : "Highlights turned off");
+  } catch (e) {
+    applyHighlightsSetting(!next);
+    tell("Not saved. " + e.message);
+  }
+};
 $("mode").onclick = () => {
   from = "";
   clear();
@@ -1431,6 +1619,7 @@ const redraw = () => {
   if (mode === "wall") wall();
   if (mode === "reading") readings();
   if (mode === "tags") tagWall();
+  if (mode === "highlights") renderHighlights();
   if (mode === "open") facts();
 };
 const refresh = async () => {
@@ -1440,6 +1629,7 @@ const refresh = async () => {
     if (before !== writes) return soon(1); // something was saved meanwhile, so this answer is already old
     ready = true;
     $("rad").hidden = !got.radar;
+    if ("highlights_enabled" in got) applyHighlightsSetting(got.highlights_enabled);
     if (!got.same) {
       const old = new Map(items.map((x) => [x.id, x]));
       items = got.links.map((r) => (old.has(r.id) ? update(old.get(r.id), r, unsent.has(old.get(r.id))) : make(r)));

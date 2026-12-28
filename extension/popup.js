@@ -178,6 +178,8 @@ const ready = () => {
   show("Ready", "Open any page and press the raven.", "Or press Alt+M (Option+M on a Mac).");
   $("co").hidden = !tab;
   $("co").href = home + "app";
+  $("csg").hidden = false;
+  $("csg").onclick = () => chrome.runtime.openOptionsPage();
 };
 const enterKey = (why = "") => {
   $("catch").hidden = true;
