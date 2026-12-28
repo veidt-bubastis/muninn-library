@@ -67,6 +67,8 @@ export const update = (x, r, mine) => {
     pat: Math.floor(hash(r.url + "p") * 4),
     pal: PAL[(r.id * 4 + 3) % PAL.length],
     highlights: r.highlights || x.highlights || [],
+    radarStatus: r.radar_status || "",
+    radarError: r.radar_error || "",
   });
   if (!mine)
     Object.assign(x, { note: r.note, ring: r.radar, reading: r.reading || "", readAt: r.read_at, fav: !!r.fav, tags: r.tags || [] });

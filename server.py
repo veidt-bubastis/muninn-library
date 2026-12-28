@@ -36,7 +36,9 @@ from html.parser import HTMLParser
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.error import HTTPError
 from urllib.parse import parse_qs, quote, unquote, unquote_plus, urljoin, urlsplit, urlunsplit
+from urllib.request import Request, urlopen
 
 VERSION = "1.5"
 ROOT = Path(__file__).resolve().parent
@@ -44,6 +46,9 @@ WEB = ROOT / "web"
 DATA = Path(os.environ.get("MUNINN_DATA", ROOT / "data"))
 BASE = os.environ.get("MUNINN_BASE", "/muninn").rstrip("/")
 RADAR = os.environ.get("MUNINN_RADAR") == "1"  # shows the "Mark for Radar" button, for a second place to send links to
+RADAR_URL = os.environ.get("MUNINN_RADAR_URL", "").strip()  # e.g. https://thegtmfrontier.com/api/radar/referrals
+RADAR_TOKEN = os.environ.get("MUNINN_RADAR_TOKEN", "").strip()
+RADAR_LANG = "en" if os.environ.get("MUNINN_RADAR_LANG", "").strip().lower() == "en" else "pt"
 SECURE_COOKIE = os.environ.get("MUNINN_INSECURE") != "1"
 IP_HEADER = os.environ.get("MUNINN_IP_HEADER", "")  # where the proxy in front writes the visitor's address
 SESSION_DAYS = 90
@@ -77,6 +82,11 @@ ADDED = {
         "read_at": "REAL",
         "fav": "INTEGER NOT NULL DEFAULT 0",
         "tags": "TEXT NOT NULL DEFAULT ''",  # one on each line
+        "radar_status": "TEXT NOT NULL DEFAULT ''",  # '', pending, sent, failed
+        "radar_sent_at": "REAL",
+        "radar_ref_id": "TEXT NOT NULL DEFAULT ''",
+        "radar_error": "TEXT NOT NULL DEFAULT ''",
+        "radar_tries": "INTEGER NOT NULL DEFAULT 0",
     },
     "highlights": {"via": "TEXT NOT NULL DEFAULT ''"},
     "tokens": {"claude": "INTEGER NOT NULL DEFAULT 0"},  # 1: reads the library and edits tags. 0: only saves
@@ -635,11 +645,118 @@ class Reader(threading.Thread):
                 self.add(link_id, 60 * tries)
 
 
+def send_to_radar(row):
+    """POST one link marked for Radar to the configured referral endpoint."""
+    if urlsplit(RADAR_URL).scheme not in ("http", "https"):
+        return False, "", "MUNINN_RADAR_URL must start with http:// or https://", False
+    payload = {
+        "url": row["url"],
+        "title": row["title"] or None,
+        "message": row["note"].strip() or row["title"] or row["url"],
+        "lang": RADAR_LANG,
+    }
+    req = Request(
+        RADAR_URL,
+        data=json.dumps(payload).encode("utf-8"),
+        method="POST",
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {RADAR_TOKEN}",
+            "User-Agent": f"Muninn/{VERSION}",
+        },
+    )
+    try:
+        with urlopen(req, timeout=15) as res:
+            body = json.loads(res.read().decode("utf-8") or "{}")
+        ref_id = str(body.get("id") or (body.get("exists") or {}).get("id") or "")
+        return True, ref_id, "", False
+    except HTTPError as err:
+        try:
+            detail = err.read().decode("utf-8", "replace")[:200]
+        except Exception:
+            detail = ""
+        msg = f"HTTP {err.code}: {detail}".strip() if detail else f"HTTP {err.code}"
+        return False, "", msg, err.code >= 500 or err.code == 429
+    except Exception as err:
+        return False, "", str(err)[:200] or type(err).__name__, True
+
+
+class RadarSender(threading.Thread):
+    """Delivers links marked for Radar to GTM Radar without blocking HTTP saves."""
+
+    RETRY_WAIT = 60
+
+    def __init__(self):
+        super().__init__(daemon=True)
+        self.jobs = queue.Queue()
+
+    def add(self, link_id, wait=0):
+        if wait:
+            t = threading.Timer(wait, self.jobs.put, (link_id,))
+            t.daemon = True
+            t.start()
+        else:
+            self.jobs.put(link_id)
+
+    def run(self):
+        c = db()
+        if RADAR_URL and RADAR_TOKEN:
+            for r in c.execute(
+                "SELECT id FROM links WHERE radar=1 AND removed IS NULL AND radar_status='pending' ORDER BY id"
+            ).fetchall():
+                self.add(r["id"])
+        while True:
+            link_id = self.jobs.get()
+            try:
+                self.one(c, link_id)
+            except Exception:
+                c.rollback()
+                traceback.print_exc()
+            finally:
+                self.jobs.task_done()
+
+    def one(self, c, link_id):
+        if not (RADAR_URL and RADAR_TOKEN):
+            return
+        row = c.execute("SELECT * FROM links WHERE id=? AND removed IS NULL AND radar=1", (link_id,)).fetchone()
+        if not row or row["radar_status"] == "sent":
+            return
+        ok, ref_id, err, retryable = send_to_radar(row)
+        tries = row["radar_tries"] + 1
+        requeue = False
+        with LOCK:
+            cur = c.execute("SELECT radar, radar_status FROM links WHERE id=? AND removed IS NULL", (link_id,)).fetchone()
+            if not cur or not cur["radar"] or cur["radar_status"] == "sent":
+                return
+            if ok:
+                c.execute(
+                    "UPDATE links SET radar_status='sent', radar_sent_at=?, radar_ref_id=?, radar_error='', radar_tries=? WHERE id=?",
+                    (time.time(), ref_id, tries, link_id),
+                )
+            elif retryable and tries < 3:
+                c.execute(
+                    "UPDATE links SET radar_status='pending', radar_error=?, radar_tries=? WHERE id=?",
+                    (err[:300], tries, link_id),
+                )
+                requeue = True
+            else:
+                c.execute(
+                    "UPDATE links SET radar_status='failed', radar_error=?, radar_tries=? WHERE id=?",
+                    (err[:300], tries, link_id),
+                )
+            bump(c)
+            c.commit()
+        if requeue:
+            self.add(link_id, self.RETRY_WAIT * tries)
+
+
 # ---------- links ----------
 
 def present(r):
     return {"id": r["id"], "url": r["url"], "host": host_of(r["url"]), "title": r["title"], "desc": r["descr"], "note": r["note"],
-            "via": r["via"], "radar": bool(r["radar"]), "image": r["image"], "ratio": r["ratio"], "status": r["status"],
+            "via": r["via"], "radar": bool(r["radar"]), "radar_status": r["radar_status"], "radar_error": r["radar_error"],
+            "radar_sent_at": r["radar_sent_at"], "radar_ref_id": r["radar_ref_id"],
+            "image": r["image"], "ratio": r["ratio"], "status": r["status"],
             "reading": r["reading"], "read_at": r["read_at"], "fav": bool(r["fav"]), "tags": r["tags"].split("\n") if r["tags"] else [],
             "added": int(r["added"])}
 
@@ -845,7 +962,7 @@ def save_link(c, body, via):
                 c.execute("UPDATE links SET note=? WHERE id=?", (note[:2000], row["id"]))
             link_id = row["id"]
         elif row:  # removed before: it comes back as new
-            c.execute("UPDATE links SET removed=NULL, added=?, note=?, via=?, radar=0, reading='', read_at=NULL, status='pending', tries=0 WHERE id=?",
+            c.execute("UPDATE links SET removed=NULL, added=?, note=?, via=?, radar=0, radar_status='', radar_sent_at=NULL, radar_ref_id='', radar_error='', radar_tries=0, reading='', read_at=NULL, status='pending', tries=0 WHERE id=?",
                       (time.time(), note or row["note"], via, row["id"]))
             link_id = row["id"]
         else:
@@ -859,8 +976,12 @@ def save_link(c, body, via):
             c.execute("UPDATE links SET fav=? WHERE id=?", (int(fav), link_id))
         if tags:
             c.execute("UPDATE links SET tags=? WHERE id=?", ("\n".join(clean_tags(present(get_link(c, link_id))["tags"] + tags)), link_id))
-        if radar:  # Radar needs a note, so the mark only stays with one
-            c.execute("UPDATE links SET radar=1 WHERE id=? AND note<>''", (link_id,))
+        if radar:
+            cur_radar = get_link(c, link_id)["radar_status"]
+            if RADAR_URL and RADAR_TOKEN and cur_radar not in ("sent", "pending"):
+                c.execute("UPDATE links SET radar=1, radar_status='pending', radar_error='', radar_tries=0 WHERE id=?", (link_id,))
+            else:
+                c.execute("UPDATE links SET radar=1 WHERE id=?", (link_id,))
         bump(c)
         c.commit()
     return present(get_link(c, link_id)), already
@@ -878,12 +999,16 @@ def edit_link(c, link_id, body):
         note = text(body["note"], 2000) if "note" in body else row["note"]
         radar, fav = flag(body, "radar", row["radar"]), flag(body, "fav", row["fav"])
         tags = "\n".join(clean_tags(body["tags"])) if "tags" in body else row["tags"]
-        if radar and not note:
-            if body.get("radar"):
-                raise Bad("Radar needs a note. Write why it is worth reading.")
-            radar = False  # the note was cleared, so the mark goes with it
-        c.execute("UPDATE links SET note=?, radar=?, fav=?, tags=? WHERE id=?",
-                  (note, int(radar), int(fav), tags, link_id))
+        radar_status, radar_error, radar_tries = row["radar_status"], row["radar_error"], row["radar_tries"]
+        if radar:
+            turned_on = not row["radar"]
+            explicit_retry = body.get("radar") is True and radar_status == ""
+            if RADAR_URL and RADAR_TOKEN and radar_status not in ("sent", "pending") and (turned_on or explicit_retry):
+                radar_status, radar_error, radar_tries = "pending", "", 0
+        elif radar_status != "sent":
+            radar_status, radar_error, radar_tries = "", "", 0
+        c.execute("UPDATE links SET note=?, radar=?, radar_status=?, radar_error=?, radar_tries=?, fav=?, tags=? WHERE id=?",
+                  (note, int(radar), radar_status, radar_error, radar_tries, int(fav), tags, link_id))
         set_reading(c, link_id, body.get("reading", row["reading"]))
         bump(c)
         c.commit()
@@ -1355,6 +1480,8 @@ class Handler(BaseHTTPRequestHandler):
             link, already = save_link(c, body, self.via)
             if link["status"] == "pending" and not already:
                 self.server.reader.add(link["id"])
+            if link["radar"] and link["radar_status"] == "pending" and RADAR_URL and RADAR_TOKEN:
+                self.server.radar.add(link["id"])
             return self.send(200, {"link": link, "already": already, "radar": RADAR, "highlights_enabled": highlights_enabled(c)})
         if path == "/api/highlights":
             hl, link, already = save_highlight(c, body, self.via)
@@ -1406,7 +1533,10 @@ class Handler(BaseHTTPRequestHandler):
         link_id = int(m.group(1))
         if m.group(2):
             return self.send(200, {"link": set_removed(c, link_id, m.group(2) == "/remove")})
-        self.send(200, {"link": edit_link(c, link_id, body)})
+        link = edit_link(c, link_id, body)
+        if link["radar"] and link["radar_status"] == "pending" and RADAR_URL and RADAR_TOKEN:
+            self.server.radar.add(link["id"])
+        self.send(200, {"link": link})
 
     def for_claude(self, c, body):
         """Only with a key made for it: neither a signed-in browser nor a key that saves links gets in."""
@@ -1463,6 +1593,8 @@ def make_server(port, host="127.0.0.1"):
     server = Server((host, port), Handler)
     server.reader = Reader()
     server.reader.start()
+    server.radar = RadarSender()
+    server.radar.start()
     return server
 
 

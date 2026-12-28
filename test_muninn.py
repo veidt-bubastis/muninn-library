@@ -10,6 +10,7 @@ import struct
 import sqlite3
 import tempfile
 import threading
+import time
 import types
 import unittest
 import unittest.mock
@@ -183,9 +184,10 @@ class App(Running):
     def test_note_radar_remove_and_undo(self):
         link = self.save("https://a.com/1")["link"]
         at = f"/api/links/{link['id']}"
-        self.assertEqual(self.call(at, {"radar": True})[0], 400)
+        self.assertTrue(self.call(at, {"radar": True})[1]["link"]["radar"])
         self.assertTrue(self.call(at, {"note": "worth it", "radar": True})[1]["link"]["radar"])
-        self.assertFalse(self.call(at, {"note": ""})[1]["link"]["radar"])
+        self.assertTrue(self.call(at, {"note": ""})[1]["link"]["radar"])
+        self.assertFalse(self.call(at, {"radar": False})[1]["link"]["radar"])
         self.call(at + "/remove", {})
         self.assertEqual(self.settled(), {})
         self.call(at + "/restore", {})
@@ -282,7 +284,7 @@ class App(Running):
         mine = self.call("/api/links", {"url": "https://a.com/1", "note": "x", "radar": True}, token=self.token)[1]["link"]
         self.assertTrue(mine["radar"])
         other = self.save("https://a.com/2", radar=True)["link"]
-        self.assertFalse(other["radar"])  # no note
+        self.assertTrue(other["radar"])  # allowed without a note
         self.assertEqual(self.call(f"/api/links/{other['id']}/remove", {}, token=self.token)[0], 401)
         self.assertEqual(self.call(f"/api/links/{mine['id']}", {"note": "y"}, token=self.token)[0], 401)
         c = server.db()
@@ -780,6 +782,121 @@ class Highlights(Running):
         self.assertEqual(self.call("/api/highlights", token=self.token)[0], 401)
         self.assertEqual(self.call("/api/settings", {"highlights": False}, token=self.token)[0], 401)
         self.assertEqual(self.call("/api/highlights/import", {"items": []}, token=self.token)[0], 401)
+
+
+class RadarDeliveryTests(Running):
+    def setUp(self):
+        super().setUp()
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        self.received = []
+        self.responses = []
+        received, responses = self.received, self.responses
+
+        class FakeRadar(BaseHTTPRequestHandler):
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length") or 0)
+                body = json.loads(self.rfile.read(length) or b"{}")
+                received.append({"path": self.path, "auth": self.headers.get("Authorization"), "body": body})
+                code, reply = responses.pop(0) if responses else (201, {"ok": True, "already": False, "id": "ref-1", "status": "accepted"})
+                data = json.dumps(reply).encode()
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def log_message(self, *args):
+                pass
+
+        self.fake = ThreadingHTTPServer(("127.0.0.1", 0), FakeRadar)
+        self.fake_port = self.fake.server_address[1]
+        self.fake_thread = threading.Thread(target=self.fake.serve_forever, daemon=True)
+        self.fake_thread.start()
+
+        self.old_radar = (server.RADAR_URL, server.RADAR_TOKEN, server.RADAR_LANG)
+        server.RADAR_URL = f"http://127.0.0.1:{self.fake_port}/api/radar/referrals"
+        server.RADAR_TOKEN = "radar-secret-token"
+        server.RADAR_LANG = "en"
+        self.srv.radar.RETRY_WAIT = 0.05
+
+    def tearDown(self):
+        server.RADAR_URL, server.RADAR_TOKEN, server.RADAR_LANG = self.old_radar
+        self.fake.shutdown()
+        self.fake.server_close()
+        super().tearDown()
+
+    def links_by_url(self):
+        return {x["url"]: x for x in self.call("/api/links")[1]["links"]}
+
+    def wait_for(self, predicate, timeout=3.0):
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            if predicate():
+                return
+            time.sleep(0.02)
+        self.fail("timed out waiting for Radar delivery state")
+
+    def test_delivers_on_save_and_toggle_with_note_fallback(self):
+        got = self.call("/api/links", {"url": "https://a.com/one", "title": "Great essay", "radar": True})[1]["link"]
+        self.assertEqual(got["radar_status"], "pending")
+        self.wait_for(lambda: self.links_by_url()["https://a.com/one"]["radar_status"] == "sent")
+        link = self.links_by_url()["https://a.com/one"]
+        self.assertEqual(link["radar_ref_id"], "ref-1")
+        self.assertGreater(link["radar_sent_at"], 0)
+        self.assertEqual(self.received[0]["path"], "/api/radar/referrals")
+        self.assertEqual(self.received[0]["auth"], "Bearer radar-secret-token")
+        self.assertEqual(
+            self.received[0]["body"],
+            {"url": "https://a.com/one", "title": "Great essay", "message": "Great essay", "lang": "en"},
+        )
+
+        # editing note on an already-sent link does not send again
+        self.call(f"/api/links/{got['id']}", {"note": "added later"})
+        self.srv.radar.jobs.join()
+        self.assertEqual(len(self.received), 1)
+
+        # url-only fallback when neither note nor title is set, and toggle via edit endpoint
+        self.responses.append((200, {"ok": True, "already": True, "exists": {"id": "p999", "title": "Existing"}}))
+        two = self.save("https://a.com/two")["link"]
+        self.assertEqual(len(self.received), 1)
+        self.call(f"/api/links/{two['id']}", {"radar": True})
+        self.wait_for(lambda: self.links_by_url()["https://a.com/two"]["radar_status"] == "sent")
+        self.assertEqual(self.links_by_url()["https://a.com/two"]["radar_ref_id"], "p999")
+        self.assertEqual(self.received[1]["body"]["message"], "https://a.com/two")
+
+    def test_auth_error_fails_without_retry_and_retoggle_retries(self):
+        self.responses.append((401, {"ok": False}))
+        one = self.save("https://a.com/fail")["link"]
+        self.call(f"/api/links/{one['id']}", {"note": "send it", "radar": True})
+        self.wait_for(lambda: self.links_by_url()["https://a.com/fail"]["radar_status"] == "failed")
+        self.assertIn("401", self.links_by_url()["https://a.com/fail"]["radar_error"])
+        self.assertEqual(len(self.received), 1)
+
+        # toggling off and back on retries delivery
+        self.call(f"/api/links/{one['id']}", {"radar": False})
+        self.assertEqual(self.links_by_url()["https://a.com/fail"]["radar_status"], "")
+        self.call(f"/api/links/{one['id']}", {"radar": True})
+        self.wait_for(lambda: self.links_by_url()["https://a.com/fail"]["radar_status"] == "sent")
+        self.assertEqual(len(self.received), 2)
+        self.assertEqual(self.received[1]["body"]["message"], "send it")
+
+    def test_retries_transient_server_error_and_succeeds(self):
+        self.responses.append((503, {"ok": False, "error": "down"}))
+        self.responses.append((201, {"ok": True, "already": False, "id": "ref-retry", "status": "accepted"}))
+        one = self.save("https://a.com/retry", note="try again")["link"]
+        self.call(f"/api/links/{one['id']}", {"radar": True})
+        self.wait_for(lambda: self.links_by_url()["https://a.com/retry"]["radar_status"] == "sent")
+        self.assertEqual(len(self.received), 2)
+        self.assertEqual(self.links_by_url()["https://a.com/retry"]["radar_ref_id"], "ref-retry")
+
+    def test_stops_after_three_transient_failures(self):
+        self.responses.extend([(500, {"error": "boom"})] * 4)
+        one = self.save("https://a.com/boom", note="broken")["link"]
+        self.call(f"/api/links/{one['id']}", {"radar": True})
+        self.wait_for(lambda: self.links_by_url()["https://a.com/boom"]["radar_status"] == "failed")
+        self.assertEqual(len(self.received), 3)
+        self.assertIn("500", self.links_by_url()["https://a.com/boom"]["radar_error"])
 
 
 if __name__ == "__main__":
